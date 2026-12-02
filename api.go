@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/tls"
+	"database/sql"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -220,6 +221,25 @@ func (h *hubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "/api/history" && r.Method == "GET" {
 		respond(w, 200, h.s.History(r.URL.Query().Get("id")))
+		return
+	}
+	if path == "/api/resource-peaks" && r.Method == "GET" {
+		period := r.URL.Query().Get("range")
+		if period == "" {
+			period = "24h"
+		}
+		if resourceRangeSeconds(period) == 0 {
+			bad(errors.New("统计范围仅支持 24h、7d 或 30d"))
+			return
+		}
+		peaks, e := h.s.ResourcePeaks(r.URL.Query().Get("id"), period, unixNow())
+		if errors.Is(e, sql.ErrNoRows) {
+			fail(404, errors.New("服务器不存在"))
+		} else if e != nil {
+			fail(500, errors.New("资源峰值读取失败"))
+		} else {
+			respond(w, 200, peaks)
+		}
 		return
 	}
 	if path == "/api/job" && r.Method == "GET" {

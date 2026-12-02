@@ -258,6 +258,7 @@ async function check() {
     at: 0,
     agentVersion: "test-agent",
   };
+  await agent("poll", { id, snapshot: { ...snapshot, cpu: 62.5, memoryUsed: 6442450944 } }, identity.token);
   await agent("poll", { id, snapshot: { ...snapshot, network: [{ name: "eth0", ready: false }] } }, identity.token);
   await agent("poll", { id, snapshot }, identity.token);
   await page.locator("[data-action=nav][data-view=monitor]").click();
@@ -268,10 +269,42 @@ async function check() {
   await page.getByText("容器合计（整机口径）CPU 20.0% · 内存 15.0%", { exact: true }).waitFor();
   assert.equal(await page.getByText("12.5%", { exact: true }).count(), 1);
   assert.equal(await page.getByText("限额 25.0% · 整机 6.3%", { exact: true }).count(), 1);
+  await page.locator('[data-resource="cpu"] strong').getByText("62.5%", { exact: true }).waitFor();
+  await page.locator('[data-resource="memory"] strong').getByText("75.0%", { exact: true }).waitFor();
+  await page.locator('[data-resource="memory"]').getByText(/峰值时 6.0 GiB \/ 8.0 GiB/).waitFor();
+  await page.locator('[data-resource="cpu"]').getByText(/峰值折合 2.50 \/ 4 核/).waitFor();
+  await page.locator(".resource-observation").getByText("观察数据不完整", { exact: true }).waitFor();
+  for (const range of ["7d", "30d", "24h"]) {
+    const response = page.waitForResponse((r) => r.url().includes("/api/resource-peaks?") && r.url().includes("range=" + range));
+    await page.locator(`[data-action="resource-range"][data-range="${range}"]`).click();
+    const peaks = await (await response).json();
+    assert.equal(peaks.range, range);
+    assert.equal(peaks.retentionDays, 7);
+    assert.equal(peaks.cpu.percent, 62.5);
+    assert.equal(peaks.memory.memoryUsed, 6442450944);
+    await page.locator('#resource-peaks-body[aria-busy="false"]').waitFor();
+    assert.equal(await page.locator(`[data-action="resource-range"][data-range="${range}"]`).getAttribute("aria-pressed"), "true");
+  }
+  const peakRoute = "**/api/resource-peaks?**";
+  await page.route(peakRoute, (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "资源记录暂不可用" }) }));
+  await page.locator('[data-action="resource-range"][data-range="7d"]').click();
+  await page.locator("#resource-peaks-body").getByText("资源记录暂不可用", { exact: true }).waitFor();
+  assert.equal(await page.locator('[data-resource="cpu"]').count(), 0);
+  await page.unroute(peakRoute);
+  await page.locator("#resource-peaks-body").getByRole("button", { name: "重试", exact: true }).click();
+  await page.locator('[data-resource="cpu"] strong').getByText("62.5%", { exact: true }).waitFor();
+  await page.route(peakRoute, (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ samples: 0, cpuSamples: 0, memorySamples: 0, retentionDays: 7, maxGapSeconds: 86400, cpu: null, memory: null }) }));
+  await page.locator('[data-action="resource-range"][data-range="30d"]').click();
+  await page.locator(".resource-observation").getByText("尚无历史记录", { exact: true }).waitFor();
+  assert.equal(await page.locator('[data-resource="cpu"] strong').textContent(), "—");
+  assert.equal(await page.locator('[data-resource="memory"] strong').textContent(), "—");
+  await page.unroute(peakRoute);
+  await page.locator('[data-action="resource-range"][data-range="24h"]').click();
+  await page.locator('[data-resource="memory"] strong').getByText("75.0%", { exact: true }).waitFor();
   await page.locator("#network-trend .network-sample:not(.missing)").first().waitFor();
   assert.equal(await page.locator(".network-summary").getByText("10.00 Mbps", { exact: true }).count(), 1);
   assert.equal(await page.locator("#network-trend .missing").count(), 1);
-  assert.ok((await page.locator("#network-trend .network-sample:not(.missing)").getAttribute("title")).includes("4000 包/秒"));
+  assert.ok((await page.locator("#network-trend .network-sample:not(.missing)").first().getAttribute("title")).includes("4000 包/秒"));
   await page.locator('[aria-label="流量监控"]').getByText(/^学习中/).waitFor();
   await overflow(page);
   await page.screenshot({
@@ -438,6 +471,8 @@ async function check() {
     });
     await page.locator("[data-action=nav][data-view=monitor]").click();
     await page.locator("#network-trend .network-sample:not(.missing)").first().waitFor();
+    await page.locator('[data-resource="cpu"] strong').getByText("62.5%", { exact: true }).waitFor();
+    await page.locator('[data-resource="memory"] strong').getByText("75.0%", { exact: true }).waitFor();
     await overflow(page);
     await page.screenshot({
       path: path.join(artifacts, "monitor-" + width + ".png"),
@@ -466,6 +501,10 @@ async function check() {
   assert.equal(await vp.locator("[data-view=settings]").count(), 0);
   await vp.locator("[data-action=detail]").first().click();
   assert.equal(await vp.locator("[data-action=agent-update]").count(), 0);
+  await vp.locator('[data-resource="cpu"] strong').getByText("62.5%", { exact: true }).waitFor();
+  await vp.locator('[data-action="resource-range"][data-range="7d"]').click();
+  await vp.locator('[data-resource="memory"] strong').getByText("75.0%", { exact: true }).waitFor();
+  await overflow(vp);
   const forbidden = await viewer.request.get(base + "/api/config");
   assert.equal(forbidden.status(), 403);
   await viewer.close();
@@ -498,6 +537,10 @@ async function check() {
   await page.locator("[data-action=apply]").click();
   await delay(1500);
   await page.reload();
+  await page.locator("[data-action=nav][data-view=monitor]").click();
+  await page.locator("[data-action=detail]").first().click();
+  await page.locator('[data-resource="cpu"] strong').getByText("62.5%", { exact: true }).waitFor();
+  await page.locator('[data-resource="memory"] strong').getByText("75.0%", { exact: true }).waitFor();
   await page.locator("[data-action=nav][data-view=settings]").click();
   await category(page, "storage");
   await page.getByText(moved, { exact: true }).waitFor();
@@ -513,9 +556,15 @@ async function check() {
     path: path.join(artifacts, "dark-storage.png"),
     fullPage: true,
   });
+  await page.locator("[data-action=nav][data-view=monitor]").click();
+  await page.locator("[data-action=detail]").first().click();
+  await page.locator('[data-resource="cpu"] strong').getByText("62.5%", { exact: true }).waitFor();
+  await page.locator('[data-resource="memory"] strong').getByText("75.0%", { exact: true }).waitFor();
+  await overflow(page);
+  await page.screenshot({ path: path.join(artifacts, "dark-resource-peaks.png"), fullPage: true });
   assert.deepEqual(errors, [], "browser runtime errors");
   console.log(
-    "Browser checks passed: setup, real API enrollment, permissions, agent update confirmation/download/receipts, restart receipts, database confirmation, notification, accounts, traffic settings and charts, 9 settings groups at 4 widths, port apply, data migration and restart.",
+    "Browser checks passed: setup, real API enrollment, permissions, host CPU/memory peaks and ranges, agent update confirmation/download/receipts, restart receipts, database confirmation, notification, accounts, traffic settings and charts, 9 settings groups at 4 widths, port apply, data migration and restart.",
   );
 }
 check()

@@ -437,3 +437,57 @@ expected to equal them. Host CPU and memory also include non-container host
 work, kernel work, Docker overhead, page cache and shared memory; CPU and
 memory sampling windows can differ. Container memory percentages are limit-based
 and therefore must never be summed as a host percentage.
+
+## 2026-12-02: Host CPU and memory peaks for capacity assessment
+
+The user requested host CPU/memory peaks to assess purchased capacity. This is
+an independent monitor change on the existing `main` branch. No publication,
+production deployment, server restart, agent enrollment or business change is
+included in this request.
+
+- `resource_peaks.go`, `store.go`: aggregate all retained samples in bounded
+  24-hour, 7-day or 30-day windows rather than the latest 120 chart points.
+  Return peak percentages, deterministic timestamps, arithmetic sample means,
+  valid counts, actual observation bounds, gaps and retention limits. Add
+  cascading per-sample host capacity/validity metadata transactionally with
+  existing history. Preserve legacy percentages without inventing historical
+  byte/core capacities, skip known failed/invalid resources rather than treating
+  them as zero, and identify recorded capacity changes. Existing agent reports
+  already contain the required data; no agent upgrade or re-enrollment is needed.
+- `api.go`: expose the bounded, authenticated read-only resource summary to
+  both administrator and viewer accounts. Reject invalid ranges and missing
+  servers, and return an explicit error on database failure.
+- `web/app.js`, `web/app.css`: add an unframed host peak section to server
+  details with segmented period selection, peak times, sample means, observed
+  CPU cores/memory amounts, incomplete-history and offline states. Retain normal
+  current metrics, show loading/empty/error states and discard late responses
+  after navigation or period changes. Keep compact responsive/dark layouts.
+- `resource_peaks_test.go`, `scripts/browser-check.cjs`: cover full-window
+  aggregation beyond 120 points, period/retention boundaries, ties, other-server
+  isolation, invalid/zero samples, gaps, legacy upgrades, capacity changes,
+  database persistence and cascading cleanup, authenticated viewer access, and
+  actual browser period selection/display at desktop and mobile widths.
+- `README.md`: document resource units, legacy compatibility, retention and
+  observation requirements, and why sample peaks/means alone cannot guarantee
+  that downsizing is safe.
+
+Verification passed: Windows `go test -count=1 ./...`, `go vet ./...`, JavaScript
+syntax checks, the resource tests executed natively in WSL Ubuntu, Linux AMD64
+test-binary compilation and Linux ARM64 cross-build. The full real-hub browser
+suite passed period selection, peak values, unavailable/empty states, viewer
+access, data migration/restart persistence and layouts at 1440/1060/390/320 px.
+Desktop, 320 px and dark screenshots were visually inspected. A loopback-only
+local preview uses separate ignored data and explicitly simulated observations;
+it does not connect to production. No Docker daemon integration or race test was
+run for this change; Docker/agent collection behavior is unchanged. No Git push,
+registry publication or production deployment was performed.
+
+## 2026-12-02: Publish host resource peaks to GitHub
+
+The user explicitly requested submitting the completed host resource feature to
+GitHub. Commit its source, tests, documentation and ledger directly to the
+existing `main` branch and use the established gated GHCR publication workflow;
+do not create another feature branch. Check the workflow and published image
+revision after pushing. The local verification above applies. This authorization
+does not include connecting to or updating production servers, restarting agents,
+or changing production data.

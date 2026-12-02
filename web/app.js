@@ -29,6 +29,8 @@ const app = {
   query: "",
   serverFilter: "",
   detail: "",
+  resourceRange: "24h",
+  resourcePeaks: null,
   csrf: "",
   user: null,
   setup: false,
@@ -292,7 +294,10 @@ function render() {
         el.setSelectionRange(selection, selection);
     }
   }
-  if (app.detail && app.view === "monitor") loadTrend();
+  if (app.detail && app.view === "monitor") {
+    loadTrend();
+    loadResourcePeaks();
+  }
 }
 function renderAuth() {
   const proxyFields = app.setup
@@ -357,6 +362,39 @@ function containerResourceSummary(s) {
   const memoryTotal = memory.reduce((total, c) => total + c.memoryHostPercent, 0);
   return `<div class="health-strip container-resource-summary"><span>容器合计（整机口径）CPU ${cpu.length ? cpuTotal.toFixed(1) + "%" : "—"} · 内存 ${memory.length ? memoryTotal.toFixed(1) + "%" : "—"}</span><span class="small muted">有效采样 ${Math.max(cpu.length, memory.length)} / ${running.length} 个运行容器；主机进程、内核和共享内存不计入</span></div>`;
 }
+const resourceRangeLabels = { "24h": "24 小时", "7d": "7 天", "30d": "30 天" };
+function resourcePeaksSection(s) {
+  const key = s.id + ":" + app.resourceRange;
+  const cached = app.resourcePeaks?.key === key ? app.resourcePeaks.data : null;
+  return `<section class="section resource-peaks" aria-label="整机资源峰值"><div class="section-title"><h2>整机资源峰值</h2><div class="segmented" role="group" aria-label="峰值统计范围">${Object.entries(resourceRangeLabels).map(([value, label]) => `<button type="button" data-action="resource-range" data-range="${value}" aria-pressed="${app.resourceRange === value}">${label}</button>`).join("")}</div></div><div id="resource-peaks-body" aria-live="polite" aria-busy="${!cached}">${cached ? resourcePeaksContent(cached, s) : '<p class="small muted resource-pending">正在读取资源记录</p>'}</div></section>`;
+}
+function resourcePeaksContent(data, s) {
+  const cpu = data.cpu, memory = data.memory;
+  const incomplete = data.maxGapSeconds > Math.max(s.config.heartbeatTimeout, s.config.heartbeat * 3)
+    || data.cpuSamples !== data.samples || data.memorySamples !== data.samples;
+  const columns = `<div class="detail-grid resource-peak-grid"><div data-resource="cpu"><span class="small muted">CPU 峰值</span><strong>${cpu ? cpu.percent.toFixed(1) + "%" : "—"}</strong><p class="sub">${cpu ? esc(time(cpu.at)) : "尚无有效采样"}</p><p class="sub">${cpu ? "采样均值 " + cpu.average.toFixed(1) + "%" : ""}${cpu?.cores ? ` · 峰值折合 ${(cpu.percent * cpu.cores / 100).toFixed(2)} / ${cpu.cores} 核` : ""}</p></div><div data-resource="memory"><span class="small muted">内存峰值</span><strong>${memory ? memory.percent.toFixed(1) + "%" : "—"}</strong><p class="sub">${memory ? esc(time(memory.at)) : "尚无有效采样"}</p><p class="sub">${memory ? "采样均值 " + memory.average.toFixed(1) + "%" : ""}${memory?.memoryTotal ? ` · 峰值时 ${bytes(memory.memoryUsed || 0)} / ${bytes(memory.memoryTotal)}` : memory ? " · 旧记录未保存容量" : ""}</p></div></div>`;
+  return `${columns}<div class="health-strip resource-observation">${badge(data.samples ? incomplete ? "观察数据不完整" : "观察记录完整" : "尚无历史记录", incomplete || !data.samples ? "warn" : "good")}${!fresh(s) ? badge("当前探针离线或采样过期", "warn") : ""}<span>CPU ${data.cpuSamples} 份 · 内存 ${data.memorySamples} 份有效采样</span><span>历史保留 ${data.retentionDays} 天</span></div>${data.samples ? `<p class="sub">实际记录 ${esc(time(data.firstAt))} 至 ${esc(time(data.lastAt))}</p>` : ""}${data.capacityChanged ? '<p class="sub resource-warning">期间 CPU 核数或内存容量发生变化，百分比不可直接用于降配比较。</p>' : ""}<p class="sub">采样峰值不包含采样间的瞬时尖峰；早于历史保留范围或已清理的记录不计入。</p>`;
+}
+let resourceRequest = 0;
+async function loadResourcePeaks() {
+  const body = $("#resource-peaks-body");
+  if (!body) return;
+  const request = ++resourceRequest, id = app.detail, period = app.resourceRange;
+  const current = () => request === resourceRequest && body.isConnected && app.user && app.view === "monitor" && app.detail === id && app.resourceRange === period;
+  try {
+    const data = await api("resource-peaks?id=" + encodeURIComponent(id) + "&range=" + period);
+    if (!current()) return;
+    app.resourcePeaks = { key: id + ":" + period, data };
+    body.innerHTML = resourcePeaksContent(data, app.state.servers.find((s) => s.id === id));
+  } catch (error) {
+    if (!current()) return;
+    app.resourcePeaks = null;
+    body.innerHTML = `<p class="small resource-warning">${esc(error.message)}</p>${button("refresh", "refresh-cw", "重试")}`;
+    icons();
+  } finally {
+    if (current()) body.setAttribute("aria-busy", "false");
+  }
+}
 function detailView() {
   const s = app.state.servers.find((x) => x.id === app.detail);
   if (!s) {
@@ -365,7 +403,9 @@ function detailView() {
   }
   const snap = s.snapshot,
     valid = fresh(s);
-  return `<div class="heading"><div><div class="controls">${button("back", "arrow-left", "返回")}<h1>${esc(s.config.name)}</h1>${badge(s.online ? "在线" : "离线", s.online ? "good" : "bad")}</div><p class="sub">${esc(snap.hostname || "等待探针")} · ${esc(s.config.address)} · 最后采样 ${esc(time(s.sampleAt))}</p></div><div class="controls">${button("refresh", "刷新状态")}${admin() ? button("edit-server", "settings-2", "设置", `data-id="${esc(s.id)}"`) : ""}${admin() ? button("maintenance", "wrench", s.maintenanceUntil > app.state.now ? "结束维护" : "维护模式", `data-id="${esc(s.id)}"`) : ""}</div></div>${!valid ? '<div class="notice error">当前采样过期或探针离线，容器状态待核实。</div>' : ""}<div class="detail-grid"><div><span class="small muted">CPU · ${snap.cores || 0} 核</span><strong>${valid ? (snap.cpu || 0).toFixed(1) + "%" : "—"}</strong></div><div><span class="small muted">内存</span><strong>${valid ? bytes(snap.memoryUsed) + " / " + bytes(snap.memoryTotal) : "—"}</strong></div><div><span class="small muted">运行时间</span><strong>${valid ? Math.floor((snap.uptime || 0) / 86400) + " 天 " + Math.floor(((snap.uptime || 0) % 86400) / 3600) + " 小时" : "—"}</strong></div></div><div class="trend" id="trend" aria-label="最近 CPU 采样趋势"></div><section class="section"><div class="section-title"><h2>容器</h2><span class="small muted">${snap.containers?.length || 0} 个</span></div>${containerResourceSummary(s)}${containerTable(s)}</section>${(snap.errors || []).length ? `<div class="notice error">${esc(snap.errors.join("；"))}</div>` : ""}<section class="section"><h2>磁盘与系统服务</h2><div class="check-list">${(snap.disks || []).map((d) => `<div class="check-item"><div><strong>${esc(d.path)}</strong><p class="small muted">总量 ${bytes(d.total)} · inode 可用 ${(d.inodeFree || 0).toFixed(1)}%</p></div><span>可用 ${bytes(d.free)}</span></div>`).join("")}${(snap.units || []).map((u) => `<div class="check-item"><div><strong>${esc(u.name)}</strong><p class="small muted">${esc(u.subState)}</p></div>${badge(u.state)}</div>`).join("")}</div></section>${(snap.checks || []).length ? `<section class="section"><h2>HTTP 检查</h2>${snap.checks.map((x) => `<div class="check-item"><div><strong>${esc(x.name)}</strong><p class="small muted">${esc(time(x.at))} · ${x.millis} ms · ${x.status || esc(x.error)}</p></div>${badge(x.ok ? "通过" : "失败", x.ok ? "good" : "bad")}</div>`).join("")}</section>` : ""}${s.config.backup.enabled ? `<section class="section"><h2>备份检查</h2><div class="health-strip"><span>最近完成：${esc(time(snap.backup?.successAt))}</span><span>备份服务：${snap.backup?.running ? "运行中" : "未运行"}</span><span>服务恢复：${snap.backup?.servicesHealthy ? "健康" : "待核实"}</span></div><p class="small muted">${esc(snap.backup?.error)}</p></section>` : ""}<section class="section"><h2>当前告警</h2>${
+  return `<div class="heading"><div><div class="controls">${button("back", "arrow-left", "返回")}<h1>${esc(s.config.name)}</h1>${badge(s.online ? "在线" : "离线", s.online ? "good" : "bad")}</div><p class="sub">${esc(snap.hostname || "等待探针")} · ${esc(s.config.address)} · 最后采样 ${esc(time(s.sampleAt))}</p></div><div class="controls">${button("refresh", "刷新状态")}${admin() ? button("edit-server", "settings-2", "设置", `data-id="${esc(s.id)}"`) : ""}${admin() ? button("maintenance", "wrench", s.maintenanceUntil > app.state.now ? "结束维护" : "维护模式", `data-id="${esc(s.id)}"`) : ""}</div></div>${!valid ? '<div class="notice error">当前采样过期或探针离线，容器状态待核实。</div>' : ""}<div class="detail-grid"><div><span class="small muted">CPU · ${snap.cores || 0} 核</span><strong>${valid ? (snap.cpu || 0).toFixed(1) + "%" : "—"}</strong></div><div><span class="small muted">内存</span><strong>${valid ? bytes(snap.memoryUsed) + " / " + bytes(snap.memoryTotal) : "—"}</strong></div><div><span class="small muted">运行时间</span><strong>${valid ? Math.floor((snap.uptime || 0) / 86400) + " 天 " + Math.floor(((snap.uptime || 0) % 86400) / 3600) + " 小时" : "—"}</strong></div></div>
+  <div class="trend" id="trend" aria-label="最近 CPU 采样趋势"></div>${resourcePeaksSection(s)}
+  <section class="section"><div class="section-title"><h2>容器</h2><span class="small muted">${snap.containers?.length || 0} 个</span></div>${containerResourceSummary(s)}${containerTable(s)}</section>${(snap.errors || []).length ? `<div class="notice error">${esc(snap.errors.join("；"))}</div>` : ""}<section class="section"><h2>磁盘与系统服务</h2><div class="check-list">${(snap.disks || []).map((d) => `<div class="check-item"><div><strong>${esc(d.path)}</strong><p class="small muted">总量 ${bytes(d.total)} · inode 可用 ${(d.inodeFree || 0).toFixed(1)}%</p></div><span>可用 ${bytes(d.free)}</span></div>`).join("")}${(snap.units || []).map((u) => `<div class="check-item"><div><strong>${esc(u.name)}</strong><p class="small muted">${esc(u.subState)}</p></div>${badge(u.state)}</div>`).join("")}</div></section>${(snap.checks || []).length ? `<section class="section"><h2>HTTP 检查</h2>${snap.checks.map((x) => `<div class="check-item"><div><strong>${esc(x.name)}</strong><p class="small muted">${esc(time(x.at))} · ${x.millis} ms · ${x.status || esc(x.error)}</p></div>${badge(x.ok ? "通过" : "失败", x.ok ? "good" : "bad")}</div>`).join("")}</section>` : ""}${s.config.backup.enabled ? `<section class="section"><h2>备份检查</h2><div class="health-strip"><span>最近完成：${esc(time(snap.backup?.successAt))}</span><span>备份服务：${snap.backup?.running ? "运行中" : "未运行"}</span><span>服务恢复：${snap.backup?.servicesHealthy ? "健康" : "待核实"}</span></div><p class="small muted">${esc(snap.backup?.error)}</p></section>` : ""}<section class="section"><h2>当前告警</h2>${
     app.state.alerts
       .filter((a) => a.serverID === s.id)
       .map(alertRow)
@@ -838,6 +878,10 @@ async function action(el) {
     case "refresh":
       await refresh();
       message("状态已刷新");
+      break;
+    case "resource-range":
+      app.resourceRange = el.dataset.range;
+      render();
       break;
     case "detail":
       app.detail = el.dataset.id;

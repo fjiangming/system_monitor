@@ -96,6 +96,7 @@ CREATE INDEX IF NOT EXISTS events_at ON events(at);
 CREATE TABLE IF NOT EXISTS alerts(k TEXT PRIMARY KEY,server_id TEXT NOT NULL,level TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,since INTEGER NOT NULL,last_bad INTEGER NOT NULL,bad_count INTEGER NOT NULL,active INTEGER NOT NULL,acknowledged INTEGER NOT NULL DEFAULT 0,last_notice INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT,server_id TEXT NOT NULL,at INTEGER NOT NULL,cpu REAL NOT NULL,memory REAL NOT NULL,restarts TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS history_server ON history(server_id,at);
+CREATE TABLE IF NOT EXISTS resource_history(sample_id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,cores INTEGER NOT NULL,cpu_valid INTEGER NOT NULL,memory_valid INTEGER NOT NULL,memory_used INTEGER NOT NULL,memory_total INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS network_history(sample_id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,receive REAL NOT NULL,transmit REAL NOT NULL,packets REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS network_learning(sample_id INTEGER PRIMARY KEY REFERENCES network_history(sample_id) ON DELETE CASCADE,interfaces TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS network_status(server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,status TEXT NOT NULL);
@@ -497,11 +498,14 @@ func (s *Store) SaveSample(id string, snapshot *Snapshot) error {
 	if e != nil {
 		return e
 	}
+	sampleID, e := row.LastInsertId()
+	if e != nil {
+		return e
+	}
+	if e = saveResourceHistory(tx, sampleID, snapshot); e != nil {
+		return e
+	}
 	if network, ready := networkTotals(snapshot.Network); ready {
-		sampleID, err := row.LastInsertId()
-		if err != nil {
-			return err
-		}
 		if _, e = tx.Exec(`INSERT INTO network_history(sample_id,receive,transmit,packets) VALUES(?,?,?,?)`, sampleID, network.ReceiveBytesPerSecond, network.TransmitBytesPerSecond, network.ReceivePacketsPerSecond); e != nil {
 			return e
 		}
