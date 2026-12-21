@@ -587,4 +587,13 @@ rows. This source change is not a deployment authorization.
 - `README.md`: document custom ranges, counter-interval completeness, retention
   and the explicit legacy-estimate limitation.
 
+## 2026-12-21: Since-boot counter total correction
+
+The first since-boot view exposed only post-upgrade ledger intervals because
+the pre-upgrade probe had no counter-delta boundaries. The since-boot view now
+uses the current selected-interface kernel cumulative counters when the updated
+probe reports them, so traffic before the probe upgrade is included. It keeps
+the interface-reset caveat visible and falls back to the interval ledger only
+when cumulative counters are unavailable.
+
 Verification: `go test ./...`, `go vet ./...`, and `node --check web/app.js`.

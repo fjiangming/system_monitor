@@ -253,6 +253,7 @@ type TrafficUsage struct {
 	TotalBytes       uint64                  `json:"totalBytes"`
 	Exact            bool                    `json:"exact"`
 	Estimated        bool                    `json:"estimated"`
+	CounterTotal     bool                    `json:"counterTotal"`
 	CoverageStart    int64                   `json:"coverageStart"`
 	CoverageEnd      int64                   `json:"coverageEnd"`
 	BootAt           int64                   `json:"bootAt,omitempty"`

@@ -151,11 +151,13 @@ func TestTrafficSinceBootUsesReportedUptime(t *testing.T) {
 	server.SampleAt = at
 	server.Snapshot.At = at
 	server.Snapshot.Uptime = 3600
+	server.Snapshot.NetworkCounters = true
+	server.Snapshot.Network = []NetworkInterface{{Name: "eth0", ReceiveBytesTotal: 500, TransmitBytesTotal: 700}}
 	if _, err := s.DB.Exec(`UPDATE servers SET sample_at=?,snapshot=? WHERE id=?`, at, encode(server.Snapshot), id); err != nil {
 		t.Fatal(err)
 	}
 	usage, err := s.Traffic(id, "boot")
-	if err != nil || usage.Period != "boot" || usage.Label != "开机以来" || usage.BootAt != at-3600 || usage.Start != at-3600 {
+	if err != nil || usage.Period != "boot" || usage.Label != "开机以来" || usage.BootAt != at-3600 || usage.Start != at-3600 || !usage.CounterTotal || usage.ReceiveBytes != 500 || usage.TransmitBytes != 700 || usage.TotalBytes != 1200 {
 		t.Fatalf("unexpected since-boot usage: %+v, %v", usage, err)
 	}
 }

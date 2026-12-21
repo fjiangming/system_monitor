@@ -894,6 +894,9 @@ func (s *Store) Traffic(id, period string) (TrafficUsage, error) {
 		}
 		bootAt := server.SampleAt - server.Snapshot.Uptime
 		end := time.Now().In(loc).Add(time.Second).Unix()
+		if usage, ok := trafficSinceBootCounters(server, bootAt, end, loc); ok {
+			return usage, nil
+		}
 		usage, e := s.trafficRange(server, period, bootAt, end, "开机以来", "自最近一次探针报告的服务器开机时间累计，按内核计数器区间统计", loc)
 		usage.BootAt = bootAt
 		return usage, e
@@ -903,6 +906,38 @@ func (s *Store) Traffic(id, period string) (TrafficUsage, error) {
 		return TrafficUsage{}, err
 	}
 	return s.trafficRange(server, period, start.Unix(), end.Unix(), label, note, loc)
+}
+
+// trafficSinceBootCounters uses the current kernel counters for the dedicated
+// since-boot view. The interval ledger intentionally cannot reconstruct bytes
+// from before a probe upgrade; the cumulative counters can, while still
+// making interface resets a visible caveat in the note.
+func trafficSinceBootCounters(server Server, bootAt, end int64, loc *time.Location) (TrafficUsage, bool) {
+	usage := TrafficUsage{
+		ServerID: server.ID, Period: "boot", Label: "开机以来",
+		Note:  "读取当前网卡内核累计计数器，包含探针升级前的流量；网卡重建或计数器重置后，内核累计值会从新基线开始",
+		Start: bootAt, End: end, BootAt: bootAt,
+		Points: []TrafficPoint{}, Interfaces: []TrafficInterfaceUsage{}, Alert: server.Config.Traffic,
+	}
+	if !server.Snapshot.NetworkCounters || len(server.Snapshot.Network) == 0 {
+		return usage, false
+	}
+	var receive, transmit uint64
+	for _, iface := range server.Snapshot.Network {
+		if iface.Name == "" || ^uint64(0)-receive < iface.ReceiveBytesTotal || ^uint64(0)-transmit < iface.TransmitBytesTotal {
+			return usage, false
+		}
+		receive += iface.ReceiveBytesTotal
+		transmit += iface.TransmitBytesTotal
+		usage.Interfaces = append(usage.Interfaces, TrafficInterfaceUsage{Name: iface.Name, ReceiveBytes: iface.ReceiveBytesTotal, TransmitBytes: iface.TransmitBytesTotal})
+	}
+	usage.ReceiveBytes, usage.TransmitBytes = receive, transmit
+	usage.TotalBytes = receive + transmit
+	usage.Exact, usage.CounterTotal = true, true
+	usage.CoverageStart, usage.CoverageEnd = bootAt, end
+	usage.CoveredSeconds = end - bootAt
+	sort.Slice(usage.Interfaces, func(i, j int) bool { return usage.Interfaces[i].Name < usage.Interfaces[j].Name })
+	return usage, true
 }
 
 // TrafficRange returns exact counter-delta usage for the half-open Unix range
