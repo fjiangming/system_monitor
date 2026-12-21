@@ -597,3 +597,9 @@ the interface-reset caveat visible and falls back to the interval ledger only
 when cumulative counters are unavailable.
 
 Verification: `go test ./...`, `go vet ./...`, and `node --check web/app.js`.
+
+## 2026-12-21: Traffic unit display
+
+`web/app.js` now switches traffic values at 1024 GB from the existing decimal
+GB display to TB (1024 GB = 1 TB), keeping large since-boot totals readable
+while preserving the underlying byte values.

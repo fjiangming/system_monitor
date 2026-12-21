@@ -175,6 +175,7 @@ function networkView(s) {
 function trafficGB(value) {
   const n = Number(value || 0);
   if (!n) return "0 GB";
+  if (n >= 1024e9) return (n / 1024e9).toFixed(2) + " TB";
   return (n / 1e9).toFixed(2) + " GB";
 }
 function trafficScopeLabel(scope) {
