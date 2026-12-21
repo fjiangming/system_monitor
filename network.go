@@ -81,7 +81,7 @@ func (p *networkSampler) sample(now time.Time, current map[string]networkCounter
 	out := make([]NetworkInterface, 0, len(current))
 	elapsed := now.Sub(p.at)
 	for name, c := range current {
-		v := NetworkInterface{Name: name}
+		v := NetworkInterface{Name: name, ReceiveBytesTotal: c.values[0], TransmitBytesTotal: c.values[4]}
 		before, ok := p.previous[name]
 		v.Ready = ok && c.index == before.index && elapsed > 0 && elapsed <= maxGap
 		for i, value := range c.values {
@@ -90,6 +90,8 @@ func (p *networkSampler) sample(now time.Time, current map[string]networkCounter
 			}
 		}
 		if v.Ready {
+			v.ReceiveBytesDelta = c.values[0] - before.values[0]
+			v.TransmitBytesDelta = c.values[4] - before.values[4]
 			rates := []*float64{&v.ReceiveBytesPerSecond, &v.ReceivePacketsPerSecond, &v.ReceiveErrorsPerSecond, &v.ReceiveDroppedPerSecond, &v.TransmitBytesPerSecond, &v.TransmitPacketsPerSecond, &v.TransmitErrorsPerSecond, &v.TransmitDroppedPerSecond}
 			for i, rate := range rates {
 				*rate = float64(c.values[i]-before.values[i]) / elapsed.Seconds()
@@ -113,6 +115,10 @@ func networkTotals(interfaces []NetworkInterface) (NetworkInterface, bool) {
 		}
 		total.ReceiveBytesPerSecond += v.ReceiveBytesPerSecond
 		total.TransmitBytesPerSecond += v.TransmitBytesPerSecond
+		total.ReceiveBytesTotal += v.ReceiveBytesTotal
+		total.TransmitBytesTotal += v.TransmitBytesTotal
+		total.ReceiveBytesDelta += v.ReceiveBytesDelta
+		total.TransmitBytesDelta += v.TransmitBytesDelta
 		total.ReceivePacketsPerSecond += v.ReceivePacketsPerSecond
 		total.TransmitPacketsPerSecond += v.TransmitPacketsPerSecond
 	}
@@ -133,6 +139,9 @@ func validNetworkSample(interfaces []NetworkInterface) bool {
 			if rate < 0 || rate > 1e15 || math.IsNaN(rate) || math.IsInf(rate, 0) {
 				return false
 			}
+		}
+		if v.ReceiveBytesDelta > ^uint64(0)>>1 || v.TransmitBytesDelta > ^uint64(0)>>1 {
+			return false
 		}
 	}
 	return true

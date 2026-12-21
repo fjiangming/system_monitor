@@ -10,6 +10,9 @@ import (
 )
 
 func (s *Store) observe(server Server, key, level, title, detail string, bad bool, at int64, failures int, sustained int, c Config) {
+	s.observeChannels(server, key, level, title, detail, bad, at, failures, sustained, c, nil)
+}
+func (s *Store) observeChannels(server Server, key, level, title, detail string, bad bool, at int64, failures int, sustained int, c Config, channels []string) {
 	key = server.ID + ":" + key
 	var since, last, notice int64
 	var count int
@@ -19,7 +22,7 @@ func (s *Store) observe(server Server, key, level, title, detail string, bad boo
 		if active {
 			s.Event(server.ID, "recovery", "success", title+" · 已恢复", detail, "")
 			if c.Notifications.Notices && c.Notifications.Recovery && server.MaintenanceUntil < unixNow() {
-				s.QueueNotice(server.Config.Name + " · 已恢复\n" + title)
+				s.QueueNoticeChannels(channels, server.Config.Name+" · 已恢复\n"+title)
 			}
 		}
 		_, _ = s.DB.Exec(`DELETE FROM alerts WHERE k=?`, key)
@@ -38,7 +41,7 @@ func (s *Store) observe(server Server, key, level, title, detail string, bad boo
 		s.Event(server.ID, "alert", level, title, detail, "")
 	}
 	if active && c.Notifications.Notices && server.MaintenanceUntil < unixNow() && (!wasActive || notice == 0 || (!ack && unixNow()-notice >= int64(c.Alerts.RepeatMinutes)*60)) {
-		s.QueueNotice(server.Config.Name + " · " + title + "\n" + detail)
+		s.QueueNoticeChannels(channels, server.Config.Name+" · "+title+"\n"+detail)
 		notice = unixNow()
 	}
 	_, _ = s.DB.Exec(`INSERT INTO alerts(k,server_id,level,title,detail,since,last_bad,bad_count,active,acknowledged,last_notice) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(k) DO UPDATE SET level=excluded.level,title=excluded.title,detail=excluded.detail,last_bad=excluded.last_bad,bad_count=excluded.bad_count,active=excluded.active,last_notice=excluded.last_notice`, key, server.ID, level, title, detail, since, last, count, active, ack, notice)
@@ -74,6 +77,7 @@ func (s *Store) inspectServer(ctx context.Context, v Server, c Config) {
 	}
 	observe("memory", "warning", "内存持续偏高", fmt.Sprintf("%.1f%%", mem), mem >= float64(c.Alerts.Memory), at, c.Alerts.Failures, c.Alerts.Sustained)
 	s.inspectNetwork(v, c, seen)
+	s.inspectTraffic(v, c, seen)
 	for _, d := range snap.Disks {
 		gib := float64(d.Free) / (1 << 30)
 		level := "warning"
@@ -194,6 +198,44 @@ func (s *Store) inspectServer(ctx context.Context, v Server, c Config) {
 	for _, k := range obsolete {
 		_, _ = s.DB.Exec(`DELETE FROM alerts WHERE k=?`, k)
 	}
+}
+
+func trafficScopeLabel(scope string) string {
+	switch scope {
+	case "receive":
+		return "入站"
+	case "transmit":
+		return "出站"
+	default:
+		return "出入站总流量"
+	}
+}
+
+func (s *Store) inspectTraffic(v Server, c Config, seen map[string]bool) {
+	key := v.ID + ":traffic:monthly"
+	seen[key] = true
+	traffic := v.Config.Traffic
+	if traffic.Scope == "" {
+		traffic.Scope = "total"
+	}
+	if !traffic.Enabled || traffic.ThresholdGB <= 0 {
+		s.observeChannels(v, "traffic:monthly", "warning", "月流量超过提醒阈值", "月流量提醒未启用", false, v.SampleAt, 1, 0, c, traffic.Channels)
+		return
+	}
+	usage, err := s.Traffic(v.ID, "month")
+	if err != nil {
+		s.observeChannels(v, "traffic:monthly", "warning", "月流量统计不可用", "无法读取本月网络流量累计值", true, v.SampleAt, c.Alerts.Failures, 0, c, traffic.Channels)
+		return
+	}
+	used := usage.TotalBytes
+	if traffic.Scope == "receive" {
+		used = usage.ReceiveBytes
+	} else if traffic.Scope == "transmit" {
+		used = usage.TransmitBytes
+	}
+	threshold := uint64(traffic.ThresholdGB * 1e9)
+	detail := fmt.Sprintf("%s %.2f GB，提醒阈值 %.2f GB；月套餐上限 %.2f GB", trafficScopeLabel(traffic.Scope), float64(used)/1e9, traffic.ThresholdGB, traffic.QuotaGB)
+	s.observeChannels(v, "traffic:monthly", "warning", "月流量超过提醒阈值", detail, used >= threshold, v.SampleAt, 1, 0, c, traffic.Channels)
 }
 
 func (s *Store) inspectNetwork(v Server, c Config, seen map[string]bool) {

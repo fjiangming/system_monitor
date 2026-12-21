@@ -203,6 +203,8 @@ async function check() {
     ],
     network: [{
       name: "eth0", ready: true,
+      receiveBytesTotal: 1000000000, transmitBytesTotal: 200000000,
+      receiveBytesDelta: 100000000, transmitBytesDelta: 20000000,
       receiveBytesPerSecond: 1250000, transmitBytesPerSecond: 250000,
       receivePacketsPerSecond: 4000, transmitPacketsPerSecond: 500,
       receiveDroppedPerSecond: 2, transmitDroppedPerSecond: 0,
@@ -305,6 +307,20 @@ async function check() {
   assert.equal(await page.locator(".network-summary").getByText("10.00 Mbps", { exact: true }).count(), 1);
   assert.equal(await page.locator("#network-trend .missing").count(), 1);
   assert.ok((await page.locator("#network-trend .network-sample:not(.missing)").first().getAttribute("title")).includes("4000 包/秒"));
+  await page.locator('[aria-label="月流量统计"]').waitFor();
+  const traffic = await page.evaluate(async (serverID) => (await fetch('/api/traffic?id=' + encodeURIComponent(serverID) + '&range=month')).json(), id);
+  assert.ok(traffic.totalBytes > 0);
+  assert.equal(traffic.alert.scope, "total");
+  await page.locator('[data-action="traffic-period"][data-period="7d"]').click();
+  await page.locator('[aria-label="月流量统计"]').getByText("近 7 个自然日", { exact: false }).waitFor();
+  await page.locator('[data-action="traffic-scope"][data-scope="receive"]').click();
+  assert.equal(await page.locator('[data-action="traffic-scope"][data-scope="receive"]').getAttribute("aria-pressed"), "true");
+  await page.locator('[data-traffic-bind="quotaGB"]').fill("100");
+  await page.locator('[data-traffic-bind="thresholdGB"]').fill("80");
+  await page.locator('[data-traffic-bind="enabled"]').check();
+  const trafficSave = page.waitForResponse((r) => r.url().endsWith("/api/server/save") && r.request().method() === "POST");
+  await page.locator('[data-action="traffic-save"]').click();
+  assert.equal((await trafficSave).status(), 200);
   await page.locator('[aria-label="流量监控"]').getByText(/^学习中/).waitFor();
   await overflow(page);
   await page.screenshot({

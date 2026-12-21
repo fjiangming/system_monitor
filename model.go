@@ -64,21 +64,24 @@ type AlertConfig struct {
 	MaintenanceMinutes int `json:"maintenanceMinutes"`
 }
 type NotificationConfig struct {
-	Channel     string `json:"channel"`
-	Name        string `json:"name"`
-	Notices     bool   `json:"notices"`
-	Recovery    bool   `json:"recovery"`
-	Actions     bool   `json:"actions"`
-	GroupWindow int    `json:"groupWindow"`
-	Timeout     int    `json:"timeout"`
-	Retries     int    `json:"retries"`
-	BarkServer  string `json:"barkServer"`
-	SMTPHost    string `json:"smtpHost"`
-	SMTPPort    int    `json:"smtpPort"`
-	SMTPTLS     string `json:"smtpTLS"`
-	SMTPUser    string `json:"smtpUser"`
-	SMTPFrom    string `json:"smtpFrom"`
-	SMTPTo      string `json:"smtpTo"`
+	Channel string `json:"channel"`
+	// EnabledChannels is the global allow-list for notification delivery. A nil
+	// value keeps compatibility with older databases and falls back to Channel.
+	EnabledChannels []string `json:"enabledChannels,omitempty"`
+	Name            string   `json:"name"`
+	Notices         bool     `json:"notices"`
+	Recovery        bool     `json:"recovery"`
+	Actions         bool     `json:"actions"`
+	GroupWindow     int      `json:"groupWindow"`
+	Timeout         int      `json:"timeout"`
+	Retries         int      `json:"retries"`
+	BarkServer      string   `json:"barkServer"`
+	SMTPHost        string   `json:"smtpHost"`
+	SMTPPort        int      `json:"smtpPort"`
+	SMTPTLS         string   `json:"smtpTLS"`
+	SMTPUser        string   `json:"smtpUser"`
+	SMTPFrom        string   `json:"smtpFrom"`
+	SMTPTo          string   `json:"smtpTo"`
 }
 type StorageConfig struct {
 	DataDirectory  string `json:"dataDirectory"`
@@ -123,6 +126,13 @@ type NetworkConfig struct {
 	Interfaces string `json:"interfaces"`
 	Automatic  bool   `json:"automatic"`
 }
+type TrafficAlertConfig struct {
+	Enabled     bool     `json:"enabled"`
+	QuotaGB     float64  `json:"quotaGB"`
+	ThresholdGB float64  `json:"thresholdGB"`
+	Scope       string   `json:"scope"`
+	Channels    []string `json:"channels"`
+}
 type ServerConfig struct {
 	Name             string                   `json:"name"`
 	Region           string                   `json:"region"`
@@ -142,6 +152,7 @@ type ServerConfig struct {
 	Checks           []HTTPCheck              `json:"checks"`
 	Backup           BackupConfig             `json:"backup"`
 	Network          NetworkConfig            `json:"network"`
+	Traffic          TrafficAlertConfig       `json:"traffic"`
 }
 type Server struct {
 	ID               string          `json:"id"`
@@ -203,6 +214,10 @@ type BackupResult struct {
 type NetworkInterface struct {
 	Name                     string  `json:"name"`
 	Ready                    bool    `json:"ready"`
+	ReceiveBytesTotal        uint64  `json:"receiveBytesTotal,omitempty"`
+	TransmitBytesTotal       uint64  `json:"transmitBytesTotal,omitempty"`
+	ReceiveBytesDelta        uint64  `json:"receiveBytesDelta,omitempty"`
+	TransmitBytesDelta       uint64  `json:"transmitBytesDelta,omitempty"`
 	ReceiveBytesPerSecond    float64 `json:"receiveBytesPerSecond"`
 	TransmitBytesPerSecond   float64 `json:"transmitBytesPerSecond"`
 	ReceivePacketsPerSecond  float64 `json:"receivePacketsPerSecond"`
@@ -211,6 +226,30 @@ type NetworkInterface struct {
 	TransmitDroppedPerSecond float64 `json:"transmitDroppedPerSecond"`
 	ReceiveErrorsPerSecond   float64 `json:"receiveErrorsPerSecond"`
 	TransmitErrorsPerSecond  float64 `json:"transmitErrorsPerSecond"`
+}
+type TrafficPoint struct {
+	Date          string `json:"date"`
+	ReceiveBytes  uint64 `json:"receiveBytes"`
+	TransmitBytes uint64 `json:"transmitBytes"`
+}
+type TrafficInterfaceUsage struct {
+	Name          string `json:"name"`
+	ReceiveBytes  uint64 `json:"receiveBytes"`
+	TransmitBytes uint64 `json:"transmitBytes"`
+}
+type TrafficUsage struct {
+	ServerID      string                  `json:"serverID"`
+	Period        string                  `json:"period"`
+	Label         string                  `json:"label"`
+	Note          string                  `json:"note"`
+	Start         int64                   `json:"start"`
+	End           int64                   `json:"end"`
+	ReceiveBytes  uint64                  `json:"receiveBytes"`
+	TransmitBytes uint64                  `json:"transmitBytes"`
+	TotalBytes    uint64                  `json:"totalBytes"`
+	Points        []TrafficPoint          `json:"points"`
+	Interfaces    []TrafficInterfaceUsage `json:"interfaces"`
+	Alert         TrafficAlertConfig      `json:"alert"`
 }
 type Snapshot struct {
 	Hostname     string             `json:"hostname"`
@@ -284,7 +323,7 @@ func defaultConfig(root string) Config {
 	}
 }
 func defaultServer() ServerConfig {
-	return ServerConfig{Enabled: true, Heartbeat: 30, HeartbeatTimeout: 90, CommandPoll: 3, VerifyTLS: true, DockerSocket: "/var/run/docker.sock", AutoDiscover: true, Disks: "/", Containers: map[string]ContainerRule{}, Checks: []HTTPCheck{}, Backup: BackupConfig{Start: "03:00", Deadline: "04:00", MaxMinutes: 30, MaxAgeHours: 26, RequireHealthy: true}, Network: NetworkConfig{Automatic: true}}
+	return ServerConfig{Enabled: true, Heartbeat: 30, HeartbeatTimeout: 90, CommandPoll: 3, VerifyTLS: true, DockerSocket: "/var/run/docker.sock", AutoDiscover: true, Disks: "/", Containers: map[string]ContainerRule{}, Checks: []HTTPCheck{}, Backup: BackupConfig{Start: "03:00", Deadline: "04:00", MaxMinutes: 30, MaxAgeHours: 26, RequireHealthy: true}, Network: NetworkConfig{Automatic: true}, Traffic: TrafficAlertConfig{Scope: "total", Channels: []string{}}}
 }
 func bounds(label string, value, min, max int) error {
 	if value < min || value > max {
@@ -368,6 +407,9 @@ func (c Config) Validate() error {
 	if !strings.Contains("|feishu|wecom|bark|smtp|webhook|", "|"+c.Notifications.Channel+"|") {
 		return fmt.Errorf("通知渠道无效")
 	}
+	if c.Notifications.EnabledChannels != nil && !validNotificationChannels(c.Notifications.EnabledChannels) {
+		return fmt.Errorf("全局通知渠道无效")
+	}
 	if !validHTTP(c.Notifications.BarkServer, false) {
 		return fmt.Errorf("Bark 服务地址无效")
 	}
@@ -383,6 +425,18 @@ func (c Config) Validate() error {
 var unitPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@:-]{0,180}\.service$`)
 var containerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 var interfaceNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
+var notificationChannelNames = map[string]bool{"feishu": true, "wecom": true, "bark": true, "smtp": true, "webhook": true}
+
+func validNotificationChannels(channels []string) bool {
+	seen := map[string]bool{}
+	for _, channel := range channels {
+		if !notificationChannelNames[channel] || seen[channel] {
+			return false
+		}
+		seen[channel] = true
+	}
+	return true
+}
 
 func validContainerSample(c Container) bool {
 	for _, value := range []float64{c.CPUPercent, c.MemoryPercent, c.MemoryHostPercent} {
@@ -408,6 +462,21 @@ func (s ServerConfig) Validate() error {
 	}
 	if len(s.Network.Interfaces) > 512 || len(lines(s.Network.Interfaces)) > 16 {
 		return fmt.Errorf("最多选择 16 张网卡")
+	}
+	if s.Traffic.Scope == "" {
+		s.Traffic.Scope = "total"
+	}
+	if s.Traffic.Scope != "total" && s.Traffic.Scope != "receive" && s.Traffic.Scope != "transmit" {
+		return fmt.Errorf("流量提醒统计口径无效")
+	}
+	if s.Traffic.QuotaGB < 0 || s.Traffic.QuotaGB > 1e9 || s.Traffic.ThresholdGB < 0 || s.Traffic.ThresholdGB > 1e9 {
+		return fmt.Errorf("月流量套餐和提醒阈值无效")
+	}
+	if s.Traffic.Enabled && (s.Traffic.QuotaGB <= 0 || s.Traffic.ThresholdGB <= 0 || s.Traffic.ThresholdGB > s.Traffic.QuotaGB) {
+		return fmt.Errorf("启用月流量提醒时，阈值必须大于 0 且不超过套餐上限")
+	}
+	if !validNotificationChannels(s.Traffic.Channels) {
+		return fmt.Errorf("服务器流量提醒渠道无效")
 	}
 	interfaces := map[string]bool{}
 	for _, name := range lines(s.Network.Interfaces) {

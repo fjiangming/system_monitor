@@ -20,9 +20,68 @@ import (
 	"time"
 )
 
+func notificationChannels(c Config) []string {
+	if c.Notifications.EnabledChannels != nil {
+		out := []string{}
+		seen := map[string]bool{}
+		for _, channel := range c.Notifications.EnabledChannels {
+			if notificationChannelNames[channel] && !seen[channel] {
+				out = append(out, channel)
+				seen[channel] = true
+			}
+		}
+		return out
+	}
+	if notificationChannelNames[c.Notifications.Channel] {
+		return []string{c.Notifications.Channel}
+	}
+	return nil
+}
+
+func effectiveNotificationChannels(c Config, requested []string) []string {
+	global := notificationChannels(c)
+	if len(requested) == 0 {
+		return global
+	}
+	allowed := map[string]bool{}
+	for _, channel := range global {
+		allowed[channel] = true
+	}
+	out := []string{}
+	seen := map[string]bool{}
+	for _, channel := range requested {
+		if allowed[channel] && !seen[channel] {
+			out = append(out, channel)
+			seen[channel] = true
+		}
+	}
+	return out
+}
+
 func (s *Store) notify(ctx context.Context, message string) error {
 	c, _ := s.Config()
+	return s.notifyChannels(ctx, notificationChannels(c), message)
+}
+
+func (s *Store) notifyChannels(ctx context.Context, channels []string, message string) error {
+	c, _ := s.Config()
+	channels = effectiveNotificationChannels(c, channels)
+	if len(channels) == 0 {
+		return errors.New("没有启用通知渠道")
+	}
+	var first error
+	for _, channel := range channels {
+		if e := s.notifyChannel(ctx, channel, message); e != nil && first == nil {
+			first = e
+		}
+	}
+	return first
+}
+
+func (s *Store) notifyChannel(ctx context.Context, channel, message string) error {
+	c, _ := s.Config()
 	n := c.Notifications
+	n.Channel = channel
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(n.Timeout)*time.Second)
 	defer cancel()
 	if n.Channel == "smtp" {
@@ -187,17 +246,18 @@ func notificationLoop(ctx context.Context, s *Store) {
 			if !c.Notifications.Notices {
 				continue
 			}
-			rows, e := s.DB.Query(`SELECT id,message,attempts FROM outbox WHERE state='pending' AND due<=? AND revision=? ORDER BY id LIMIT 20`, unixNow(), rev)
+			rows, e := s.DB.Query(`SELECT id,message,attempts,channel FROM outbox WHERE state='pending' AND due<=? AND revision=? ORDER BY id LIMIT 40`, unixNow(), rev)
 			type entry struct {
 				id       int64
 				message  string
 				attempts int
+				channel  string
 			}
 			entries := []entry{}
 			if e == nil {
 				for rows.Next() {
 					var v entry
-					if rows.Scan(&v.id, &v.message, &v.attempts) == nil {
+					if rows.Scan(&v.id, &v.message, &v.attempts, &v.channel) == nil {
 						entries = append(entries, v)
 					}
 				}
@@ -206,29 +266,47 @@ func notificationLoop(ctx context.Context, s *Store) {
 			if len(entries) == 0 {
 				continue
 			}
-			messages := []string{}
+			groups := map[string][]entry{}
 			for _, v := range entries {
-				messages = append(messages, v.message)
-			}
-			message := strings.Join(messages, "\n\n")
-			if len(message) > 12000 {
-				message = string([]rune(message)[:min(len([]rune(message)), 3500)])
-			}
-			err := s.notify(ctx, message)
-			for _, v := range entries {
-				state := "sent"
-				due := unixNow()
-				if err != nil {
-					state = "pending"
-					due += int64(30 * (v.attempts + 1))
-					if v.attempts >= c.Notifications.Retries {
-						state = "failed"
+				channel := v.channel
+				if channel == "" {
+					channels := notificationChannels(c)
+					if len(channels) > 0 {
+						channel = channels[0]
 					}
 				}
-				_, _ = s.DB.Exec(`UPDATE outbox SET state=?,attempts=attempts+1,due=? WHERE id=?`, state, due, v.id)
+				groups[channel] = append(groups[channel], v)
 			}
-			if err != nil {
-				s.Event("", "notification", "warning", "通知发送失败", err.Error(), "")
+			for channel, group := range groups {
+				messages := make([]string, 0, len(group))
+				for _, v := range group {
+					messages = append(messages, v.message)
+				}
+				message := strings.Join(messages, "\n\n")
+				if len(message) > 12000 {
+					message = string([]rune(message)[:min(len([]rune(message)), 3500)])
+				}
+				var err error
+				if channel == "" {
+					err = errors.New("没有启用通知渠道")
+				} else {
+					err = s.notifyChannel(ctx, channel, message)
+				}
+				for _, v := range group {
+					state := "sent"
+					due := unixNow()
+					if err != nil {
+						state = "pending"
+						due += int64(30 * (v.attempts + 1))
+						if v.attempts >= c.Notifications.Retries {
+							state = "failed"
+						}
+					}
+					_, _ = s.DB.Exec(`UPDATE outbox SET state=?,attempts=attempts+1,due=? WHERE id=?`, state, due, v.id)
+				}
+				if err != nil {
+					s.Event("", "notification", "warning", "通知发送失败", err.Error(), "")
+				}
 			}
 		}
 	}

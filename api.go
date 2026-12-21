@@ -216,11 +216,30 @@ func (h *hubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for i := range jobs {
 			jobs[i].Logs = ""
 		}
-		respond(w, 200, map[string]any{"servers": servers, "alerts": h.s.Alerts(""), "events": h.s.Events("", 100), "jobs": jobs, "now": unixNow(), "manualRestart": c.Access.ManualRestart, "allowLogs": c.Access.AllowLogs, "databaseConfirm": c.Access.DatabaseConfirm})
+		respond(w, 200, map[string]any{"servers": servers, "alerts": h.s.Alerts(""), "events": h.s.Events("", 100), "jobs": jobs, "now": unixNow(), "manualRestart": c.Access.ManualRestart, "allowLogs": c.Access.AllowLogs, "databaseConfirm": c.Access.DatabaseConfirm, "notificationChannels": notificationChannels(c)})
 		return
 	}
 	if path == "/api/history" && r.Method == "GET" {
 		respond(w, 200, h.s.History(r.URL.Query().Get("id")))
+		return
+	}
+	if path == "/api/traffic" && r.Method == "GET" {
+		period := r.URL.Query().Get("range")
+		if period == "" {
+			period = "month"
+		}
+		usage, e := h.s.Traffic(r.URL.Query().Get("id"), period)
+		if errors.Is(e, sql.ErrNoRows) {
+			fail(404, errors.New("服务器不存在"))
+		} else if e != nil {
+			if strings.Contains(e.Error(), "统计范围") {
+				fail(400, e)
+			} else {
+				fail(500, errors.New("网络流量记录读取失败"))
+			}
+		} else {
+			respond(w, 200, usage)
+		}
 		return
 	}
 	if path == "/api/resource-peaks" && r.Method == "GET" {
@@ -477,6 +496,25 @@ func (h *hubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.s.Event("", "notification", "success", "测试通知已发送", "", user.Username)
+	case "/api/traffic/test":
+		var b struct {
+			ID string `json:"id"`
+		}
+		if e := decodeRequest(w, r, &b); e != nil {
+			bad(e)
+			return
+		}
+		server, e := h.s.Server(b.ID)
+		if e != nil {
+			bad(errors.New("服务器不存在"))
+			return
+		}
+		message := server.Config.Name + " · 月流量提醒测试\n发送时间：" + time.Now().Format(time.RFC3339)
+		if e := h.s.notifyChannels(r.Context(), server.Config.Traffic.Channels, message); e != nil {
+			bad(e)
+			return
+		}
+		h.s.Event(server.ID, "notification", "success", "月流量测试通知已发送", "", user.Username)
 	case "/api/storage/backup":
 		if e := h.s.ManualBackup(); e != nil {
 			bad(errors.New("数据备份失败，请检查存储空间"))

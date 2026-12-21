@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#167558" />
+    <title>轻巡 · 月流量 Demo</title>
+    <link rel="stylesheet" href="app.css" />
+    <script src="lucide.min.js" defer></script>
+    <script src="monthly-traffic-demo.js" defer></script>
+    <style>
+      :root {
+        --demo-blue: light-dark(#3267a5, #a2c4ed);
+        --demo-blue-bg: light-dark(#eef4fb, #263444);
+      }
+      body.demo-page { min-height: 100vh; background: var(--bg); }
+      .demo-header { display:flex; align-items:center; gap:14px; padding:14px 28px; border-bottom:1px solid var(--line); background:var(--surface); }
+      .demo-brand { display:inline-flex; align-items:center; gap:10px; color:var(--text); font-size:17px; font-weight:650; text-decoration:none; }
+      .demo-brand .logo { display:grid; place-items:center; width:30px; height:30px; border-radius:6px; background:var(--green); color:light-dark(#fff,#142d22); }
+      .demo-brand .logo svg { width:19px; height:19px; }
+      .demo-header-right { display:flex; align-items:center; gap:8px; margin-left:auto; }
+      .demo-chip { display:inline-flex; align-items:center; min-height:26px; padding:3px 9px; border:1px solid var(--line); border-radius:999px; color:var(--muted); font-size:12px; white-space:nowrap; }
+      .demo-nav { display:flex; gap:22px; padding:0 28px; border-bottom:1px solid var(--line); background:var(--surface); }
+      .demo-nav button { min-height:46px; padding:0; border:0; border-radius:0; background:transparent; color:var(--muted); font-size:13px; }
+      .demo-nav button.active { border-bottom:2px solid var(--green); color:var(--green); font-weight:600; }
+      .demo-nav button svg { width:16px; height:16px; }
+      .demo-main { max-width:1440px; margin:0 auto; padding:24px 28px 48px; }
+      .demo-crumb { display:flex; align-items:center; gap:7px; color:var(--muted); font-size:12px; }
+      .demo-crumb a { color:inherit; text-decoration:none; }
+      .demo-crumb a:hover { color:var(--green); }
+      .demo-crumb svg { width:14px; height:14px; }
+      .demo-page-head { display:flex; align-items:end; justify-content:space-between; gap:18px; margin:18px 0 16px; }
+      .demo-kicker { margin-bottom:4px; color:var(--green); font-size:12px; font-weight:650; letter-spacing:.04em; }
+      .demo-page-head h1 { font-size:clamp(24px,3vw,32px); }
+      .demo-page-head .sub { max-width:700px; margin-top:6px; }
+      .demo-head-controls { display:flex; align-items:center; gap:8px; min-width:min(360px,100%); }
+      .demo-head-controls select { min-width:210px; }
+      .demo-notice { display:flex; align-items:flex-start; gap:9px; margin-bottom:18px; padding:11px 13px; border:1px solid light-dark(#c8d9e9,#3c526b); border-left:3px solid var(--demo-blue); background:var(--demo-blue-bg); }
+      .demo-notice svg { width:17px; height:17px; flex:0 0 auto; color:var(--demo-blue); }
+      .demo-notice strong { font-weight:650; }
+      .demo-overview-stats { margin-bottom:24px; }
+      .demo-server-grid { margin-top:0; }
+      .demo-server-grid .network-strip { margin-top:6px; }
+      .demo-detail-head { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; margin:18px 0 16px; }
+      .demo-detail-title { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+      .demo-detail-title h1 { font-size:clamp(24px,3vw,32px); }
+      .demo-detail-actions { display:flex; gap:8px; flex-wrap:wrap; }
+      .demo-network-toolbar { display:flex; align-items:end; justify-content:space-between; gap:14px; margin:18px 0; padding:12px; border:1px solid var(--line); background:var(--soft); }
+      .demo-control-group { display:grid; gap:7px; min-width:0; }
+      .demo-control-group > span { color:var(--muted); font-size:12px; }
+      .demo-segmented { display:inline-flex; flex-wrap:wrap; gap:3px; padding:3px; border:1px solid var(--line); border-radius:6px; background:var(--surface); }
+      .demo-segmented button { min-height:32px; min-width:72px; padding:4px 10px; border-color:transparent; background:transparent; font-size:12px; }
+      .demo-segmented button.active { border-color:var(--line); background:var(--soft); color:var(--green); font-weight:600; }
+      .demo-network-context { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:12px; }
+      .demo-network-context strong { font-size:16px; }
+      .demo-network-context span { color:var(--muted); font-size:12px; }
+      .demo-network-summary { margin:0 0 14px; }
+      .demo-network-summary > div { padding:14px 16px; border:1px solid var(--line); background:var(--surface); }
+      .demo-network-summary strong { display:block; margin-top:4px; font-size:22px; font-weight:650; }
+      .demo-network-summary small { color:var(--muted); font-size:11px; }
+      .demo-host-summary { margin:0; }
+      .demo-host-summary > div { padding:14px 16px; border:1px solid var(--line); background:var(--surface); }
+      .demo-host-summary strong { display:block; margin-top:4px; font-size:20px; font-weight:650; }
+      .demo-host-summary small { color:var(--muted); font-size:11px; }
+      .demo-container-table { min-width:760px; }
+      .demo-container-table td strong { display:block; font-weight:600; }
+      .demo-container-table td .sub { margin-top:2px; }
+      .demo-check-list { display:grid; gap:0; }
+      .demo-check-item { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:12px 0; border-bottom:1px solid var(--line); }
+      .demo-check-item:last-child { border-bottom:0; }
+      .demo-check-item > div { min-width:0; }
+      .demo-check-item strong { font-weight:600; }
+      .demo-progress { height:8px; overflow:hidden; border-radius:999px; background:var(--soft); }
+      .demo-progress span { display:block; width:0; height:100%; border-radius:inherit; background:var(--green); transition:width 180ms ease,background-color 180ms ease; }
+      .demo-progress span.over { background:var(--amber); }
+      .demo-progress-meta { display:flex; justify-content:space-between; gap:12px; margin-top:7px; color:var(--muted); font-size:12px; }
+      .demo-live-strip { display:flex; flex-wrap:wrap; gap:8px 18px; margin:4px 0 14px; padding:9px 10px; border:1px solid var(--line); background:var(--soft); color:var(--muted); font-size:12px; }
+      .demo-live-strip span { display:inline-flex; align-items:baseline; gap:5px; }
+      .demo-live-strip strong { color:var(--text); font-weight:600; }
+      .demo-chart { display:grid; grid-template-columns:repeat(14,minmax(16px,1fr)); align-items:end; gap:clamp(4px,1.2vw,10px); height:220px; padding:14px 4px 0; border-bottom:1px solid var(--line); background:repeating-linear-gradient(to bottom,transparent 0,transparent 53px,var(--line) 54px,transparent 55px); }
+      .demo-chart-column { display:flex; align-items:end; justify-content:center; height:100%; min-width:0; }
+      .demo-chart-stack { display:flex; flex-direction:column-reverse; justify-content:flex-start; align-items:stretch; width:min(24px,75%); height:100%; }
+      .demo-chart-bar { width:100%; min-height:4px; border-radius:4px 4px 0 0; background:var(--green); }
+      .demo-chart-bar.receive { border-radius:0; }
+      .demo-chart-bar.transmit { background:var(--demo-blue); }
+      .demo-chart-labels { display:grid; grid-template-columns:repeat(14,minmax(16px,1fr)); gap:clamp(4px,1.2vw,10px); padding:7px 4px 0; color:var(--muted); font-size:11px; text-align:center; }
+      .demo-legend { display:flex; flex-wrap:wrap; align-items:center; gap:14px; margin:14px 0 10px; color:var(--muted); font-size:12px; }
+      .demo-legend span { display:inline-flex; align-items:center; gap:6px; }
+      .demo-legend i { width:8px; height:8px; border-radius:50%; background:var(--green); }
+      .demo-legend .transmit i { background:var(--demo-blue); }
+      .demo-breakdown { display:grid; grid-template-columns:minmax(150px,1fr) minmax(110px,auto) minmax(150px,.85fr); gap:0 16px; margin-top:22px; }
+      .demo-breakdown-row { display:contents; }
+      .demo-breakdown-row > * { padding:11px 0; border-top:1px solid var(--line); }
+      .demo-breakdown .kind { display:flex; align-items:center; gap:8px; color:var(--muted); }
+      .demo-breakdown .kind i { width:8px; height:8px; border-radius:50%; background:var(--green); }
+      .demo-breakdown .kind i.transmit { background:var(--demo-blue); }
+      .demo-breakdown .value { font-weight:600; text-align:right; }
+      .demo-breakdown .share { color:var(--muted); text-align:right; }
+      .demo-breakdown-row.is-scope .kind,.demo-breakdown-row.is-scope .value { color:var(--green); }
+      .demo-detail-alert { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(260px,.85fr); gap:22px; align-items:start; }
+      #server-detail-view { display:flex; flex-direction:column; }
+      #server-detail-view[hidden] { display:none; }
+      #server-detail-view > .demo-detail-head { order:-1; }
+      #server-detail-view > .section[aria-labelledby="http-check-title"],#server-detail-view > .section[aria-labelledby="backup-title"],#server-detail-view > .section[aria-labelledby="current-alert-title"] { order:1; }
+      .demo-alert-form { min-width:0; }
+      .demo-alert-form h2 { font-size:16px; }
+      .demo-alert-form > .sub { margin-top:5px; }
+      .demo-toggle-row { display:flex; align-items:center; justify-content:space-between; gap:14px; margin-top:18px; padding:13px 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+      .demo-toggle-row strong { display:block; font-weight:600; }
+      .demo-toggle-row small { display:block; margin-top:3px; color:var(--muted); }
+      .demo-switch { position:relative; display:inline-flex; width:42px; height:24px; flex:0 0 auto; }
+      .demo-switch input { position:absolute; width:1px; height:1px; opacity:0; }
+      .demo-switch span { position:absolute; inset:0; border-radius:999px; background:var(--line); }
+      .demo-switch span::after { position:absolute; top:3px; left:3px; width:18px; height:18px; border-radius:50%; background:var(--surface); content:""; transition:transform 160ms ease; }
+      .demo-switch input:checked + span { background:var(--green); }
+      .demo-switch input:checked + span::after { transform:translateX(18px); }
+      .demo-fieldset { min-width:0; margin:18px 0 0; padding:0; border:0; }
+      .demo-fieldset legend { margin-bottom:8px; color:var(--muted); font-size:12px; }
+      .demo-form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 18px; margin-top:18px; }
+      .demo-form-grid label { display:grid; gap:6px; color:var(--muted); font-size:12px; }
+      .demo-input-wrap { position:relative; }
+      .demo-input-wrap input { padding-right:42px; }
+      .demo-input-suffix { position:absolute; top:50%; right:10px; transform:translateY(-50%); color:var(--muted); pointer-events:none; }
+      .demo-channel-list { display:grid; gap:8px; }
+      .demo-check { display:flex; align-items:center; gap:8px; color:var(--text); font-size:13px; }
+      .demo-check input { width:16px; height:16px; min-height:16px; accent-color:var(--green); }
+      .demo-check small { color:var(--muted); }
+      .demo-alert-state { padding:16px; border:1px solid var(--line); background:var(--soft); }
+      .demo-alert-state.over { border-color:light-dark(#e4c88e,#6c552d); background:var(--amber-bg); }
+      .demo-alert-state svg { width:20px; height:20px; color:var(--muted); }
+      .demo-alert-state.over svg { color:var(--amber); }
+      .demo-alert-state strong { display:block; margin-top:9px; font-weight:600; }
+      .demo-alert-state p { margin-top:5px; color:var(--muted); font-size:12px; }
+      .demo-detail-actions { margin-top:18px; }
+      .demo-settings-layout { display:grid; grid-template-columns:196px minmax(0,1fr); gap:32px; align-items:start; }
+      .demo-settings-side { display:flex; flex-direction:column; gap:4px; }
+      .demo-settings-side button { justify-content:flex-start; gap:8px; min-height:36px; border:0; background:transparent; text-align:left; }
+      .demo-settings-side button.selected { background:var(--green-bg); color:var(--green); font-weight:600; }
+      .demo-settings-content { min-width:0; }
+      .demo-global-note { margin:16px 0; padding:11px 12px; border:1px solid light-dark(#c8d9e9,#3c526b); background:var(--demo-blue-bg); color:var(--muted); font-size:12px; }
+      .demo-channel-cards { display:grid; gap:12px; }
+      .demo-channel-card { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:12px; align-items:center; padding:14px 0; border-bottom:1px solid var(--line); }
+      .demo-channel-card > svg { width:20px; height:20px; color:var(--muted); }
+      .demo-channel-card strong { display:block; font-weight:600; }
+      .demo-channel-card p { margin-top:3px; color:var(--muted); font-size:12px; }
+      .demo-channel-card .badge { justify-self:end; }
+      .demo-event-filter { min-width:210px; }
+      .demo-toast { position:fixed; right:22px; bottom:22px; z-index:10; max-width:min(360px,calc(100vw - 44px)); padding:11px 14px; border:1px solid var(--line); border-radius:5px; background:var(--surface); box-shadow:0 8px 30px light-dark(#19303718,#00000055); color:var(--text); opacity:0; transform:translateY(8px); transition:opacity 160ms ease,transform 160ms ease; pointer-events:none; }
+      .demo-toast.show { opacity:1; transform:translateY(0); }
+      @media (max-width:980px) { .demo-detail-alert { grid-template-columns:1fr; } }
+      @media (max-width:800px) { .demo-header,.demo-main,.demo-nav { padding-left:16px; padding-right:16px; } .demo-nav { gap:18px; } .demo-page-head,.demo-detail-head { align-items:stretch; flex-direction:column; } .demo-head-controls { width:100%; min-width:0; } .demo-head-controls select { min-width:0; flex:1; } .demo-network-toolbar { align-items:stretch; flex-direction:column; } .demo-settings-layout { grid-template-columns:1fr; gap:16px; } .demo-settings-side { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); } }
+      @media (max-width:560px) { .demo-header-right .demo-chip { display:none; } .demo-form-grid { grid-template-columns:1fr; } .demo-breakdown { grid-template-columns:minmax(106px,1fr) minmax(80px,auto) minmax(90px,.8fr); gap:0 6px; font-size:12px; } .demo-breakdown .share { font-size:11px; } .demo-chart { height:185px; gap:4px; } .demo-chart-labels { gap:4px; font-size:10px; } .demo-channel-card { grid-template-columns:auto minmax(0,1fr); } .demo-channel-card .badge { grid-column:2; justify-self:start; } }
+    </style>
+  </head>
+  <body class="demo-page">
+    <header class="demo-header">
+      <a class="demo-brand" href="index.html" aria-label="返回系统监控">
+        <span class="logo"><i data-lucide="activity" aria-hidden="true"></i></span>
+        <span>轻巡</span><span class="small muted">系统监控</span>
+      </a>
+      <div class="demo-header-right"><span class="demo-chip">完整交互 Demo · 不写入数据</span><button id="theme-toggle" class="icon-button" type="button" title="切换主题" aria-label="切换主题"><i data-lucide="moon" aria-hidden="true"></i></button></div>
+    </header>
+    <nav class="demo-nav" aria-label="主导航">
+      <button id="nav-monitor" class="active" type="button" data-demo-view="monitor"><i data-lucide="activity" aria-hidden="true"></i>运行监控</button>
+      <button id="nav-events" type="button" data-demo-view="events"><i data-lucide="list-checks" aria-hidden="true"></i>事件与操作</button>
+      <button id="nav-settings" type="button" data-demo-view="settings"><i data-lucide="settings-2" aria-hidden="true"></i>系统设置</button>
+    </nav>
+
+    <main class="demo-main">
+      <div id="monitor-view">
+        <div id="server-list-view">
+          <div class="demo-crumb"><span>运行监控</span></div>
+          <section class="demo-page-head" aria-labelledby="monitor-title">
+            <div><p class="demo-kicker">运行监控</p><h1 id="monitor-title">服务器监控</h1><p class="sub">先选择服务器，再进入详情页查看该服务器的网络流量和月度提醒。</p></div>
+            <span class="badge good">2 台在线</span>
+          </section>
+          <div class="demo-notice" role="status"><i data-lucide="flask-conical" aria-hidden="true"></i><div><strong>这是交互演示。</strong> 当前数据为示例数据，保存和通知操作不会写入服务。</div></div>
+          <div class="stats demo-overview-stats" aria-label="监控概览"><div class="stat"><strong>2</strong><span>服务器</span></div><div class="stat"><strong>2</strong><span>在线</span></div><div class="stat"><strong>1</strong><span>当前告警</span></div><div class="stat"><strong>3</strong><span>运行容器</span></div></div>
+          <section class="section" aria-labelledby="server-list-title"><div class="section-title"><h2 id="server-list-title">服务器</h2><span class="small muted">点击进入详情</span></div>
+            <div class="server-grid demo-server-grid">
+              <article class="server-card"><div class="card-top"><div><button class="server-name" type="button" data-open-server="server-1">服务器 1</button><p class="sub">在线 · 最后采样 20 秒前</p></div><span class="badge good">在线</span></div><div class="metrics"><div class="metric"><div class="value"><span>CPU</span><strong>18.4%</strong></div><div class="bar"><span style="--fill:18.4%"></span></div></div><div class="metric"><div class="value"><span>内存</span><strong>42.7%</strong></div><div class="bar"><span style="--fill:42.7%"></span></div></div></div><div class="network-strip"><span><i data-lucide="arrow-down" class="icon" aria-hidden="true"></i>入站 0.48 Mbps</span><span><i data-lucide="arrow-up" class="icon" aria-hidden="true"></i>出站 1.22 Mbps</span></div><div class="card-bottom"><span class="small muted">3 个容器运行</span><button type="button" data-open-server="server-1">查看详情 <i data-lucide="arrow-up-right" aria-hidden="true"></i></button></div></article>
+              <article class="server-card"><div class="card-top"><div><button class="server-name" type="button" data-open-server="server-2">服务器 2</button><p class="sub">在线 · 最后采样 32 秒前</p></div><span class="badge good">在线</span></div><div class="metrics"><div class="metric"><div class="value"><span>CPU</span><strong>7.1%</strong></div><div class="bar"><span style="--fill:7.1%"></span></div></div><div class="metric"><div class="value"><span>内存</span><strong>31.5%</strong></div><div class="bar"><span style="--fill:31.5%"></span></div></div></div><div class="network-strip"><span><i data-lucide="arrow-down" class="icon" aria-hidden="true"></i>入站 0.19 Mbps</span><span><i data-lucide="arrow-up" class="icon" aria-hidden="true"></i>出站 0.61 Mbps</span></div><div class="card-bottom"><span class="small muted">2 个容器运行</span><button type="button" data-open-server="server-2">查看详情 <i data-lucide="arrow-up-right" aria-hidden="true"></i></button></div></article>
+            </div>
+          </section>
+        </div>
+
+        <div id="server-detail-view" hidden>
+          <section class="section" aria-labelledby="http-check-title"><div class="section-title"><h2 id="http-check-title">HTTP 检查</h2><span class="small muted">1 项</span></div><div class="demo-check-list"><div class="demo-check-item"><div><strong>面板健康检查</strong><p class="sub">https://example.internal/health · 10:40 · 42 ms</p></div><span class="badge good">通过</span></div></div></section>
+          <section class="section" aria-labelledby="backup-title"><div class="section-title"><h2 id="backup-title">备份检查</h2><span class="small muted">最近完成：今天 03:10</span></div><div class="health-strip"><span>备份服务：运行中</span><span>服务恢复：健康</span></div></section>
+          <section class="section" aria-labelledby="current-alert-title"><div class="section-title"><h2 id="current-alert-title">当前告警</h2><span class="small muted">1 项</span></div><div class="alert-row"><i data-lucide="triangle-alert" aria-hidden="true"></i><div><strong>月流量超过提醒阈值</strong><p class="sub">出入站总流量 81.4 GB，提醒阈值 80.0 GB · 10:42</p></div><span class="badge warn">待确认</span></div></section>
+          <div class="demo-crumb"><a href="#" data-demo-view="monitor">运行监控</a><i data-lucide="chevron-right" aria-hidden="true"></i><span id="detail-crumb">服务器 1</span></div>
+          <div class="demo-detail-head"><div><div class="demo-detail-title"><button id="detail-back" class="icon-button" type="button" title="返回服务器列表" aria-label="返回服务器列表"><i data-lucide="arrow-left" aria-hidden="true"></i></button><h1 id="detail-title">服务器 1</h1><span class="badge good">在线</span></div><p id="detail-sub" class="sub">最后采样 20 秒前 · Linux · eth0</p></div><div class="demo-detail-actions"><button id="detail-refresh" type="button"><i data-lucide="refresh-cw" aria-hidden="true"></i>刷新状态</button></div></div>
+          <section class="section" aria-labelledby="host-resource-title"><div class="section-title"><h2 id="host-resource-title">主机资源</h2><span class="small muted">当前采样</span></div><div class="detail-grid demo-host-summary"><div><span class="small muted">CPU · 4 核</span><strong>18.4%</strong><small>整机使用率</small></div><div><span class="small muted">内存</span><strong>6.8 / 16.0 GiB</strong><small>已使用 42.7%</small></div><div><span class="small muted">运行时间</span><strong>12 天 4 小时</strong><small>Linux 主机</small></div><div><span class="small muted">磁盘可用</span><strong>182.4 GiB</strong><small>/ · 已使用 38.0%</small></div></div></section>
+          <section class="section" aria-labelledby="container-title"><div class="section-title"><h2 id="container-title">容器</h2><span class="small muted">3 个 · 2 个运行</span></div><div class="table-scroll"><table class="demo-container-table"><thead><tr><th>容器</th><th>状态</th><th>CPU</th><th>内存</th><th>健康检查</th><th>操作</th></tr></thead><tbody><tr><td><strong>web</strong><span class="sub mono">nginx:1.27</span></td><td><span class="badge good">运行中</span></td><td>23.4%</td><td>512 MiB / 1 GiB<div class="sub">整机 3.1%</div></td><td><span class="badge good">健康</span></td><td><button type="button" title="查看日志"><i data-lucide="file-text" aria-hidden="true"></i>日志</button></td></tr><tr><td><strong>postgres</strong><span class="sub mono">postgres:16</span></td><td><span class="badge good">运行中</span></td><td>12.6%</td><td>768 MiB / 2 GiB<div class="sub">整机 4.7%</div></td><td><span class="badge good">健康</span></td><td><button type="button" title="查看日志"><i data-lucide="file-text" aria-hidden="true"></i>日志</button></td></tr><tr><td><strong>worker</strong><span class="sub mono">worker:2026.12</span></td><td><span class="badge">已停止</span></td><td>—</td><td>—</td><td><span class="badge">无健康检查</span></td><td><button type="button" title="查看详情"><i data-lucide="arrow-up-right" aria-hidden="true"></i>详情</button></td></tr></tbody></table></div></section>
+          <section class="section" aria-labelledby="system-check-title"><div class="section-title"><h2 id="system-check-title">磁盘与系统服务</h2><span class="small muted">主机检查</span></div><div class="demo-check-list"><div class="demo-check-item"><div><strong>/</strong><p class="sub">总量 294.0 GiB · inode 可用 91.6%</p></div><span>可用 182.4 GiB</span></div><div class="demo-check-item"><div><strong>docker.service</strong><p class="sub">Docker 服务</p></div><span class="badge good">运行中</span></div><div class="demo-check-item"><div><strong>system-monitor-agent.service</strong><p class="sub">采样探针</p></div><span class="badge good">运行中</span></div></div></section>
+          <section class="section" aria-labelledby="network-title"><div class="section-title"><h2 id="network-title">网络流量</h2><span id="detail-interface" class="small muted">网卡 eth0</span></div>
+            <div class="demo-network-toolbar"><div class="demo-control-group"><span>时间范围</span><div class="demo-segmented"><button type="button" class="active" data-period="month">当月</button><button type="button" data-period="7d">近 7 天</button><button type="button" data-period="prev">上月</button></div></div><div class="demo-control-group"><span>显示口径</span><div class="demo-segmented"><button type="button" class="active" data-traffic-scope="total">总流量</button><button type="button" data-traffic-scope="transmit">出站</button><button type="button" data-traffic-scope="receive">入站</button></div></div></div>
+            <div class="demo-network-context"><strong id="detail-period-scope">当月 · 总流量</strong><span id="detail-period-note">自然月累计，按服务时区计算</span></div>
+            <div class="detail-grid demo-network-summary"><div><span class="small muted">当前口径</span><strong id="detail-selected-total">81.4 GB</strong><small id="detail-selected-label">出入站总和</small></div><div><span class="small muted">入站</span><strong id="detail-receive">18.2 GB</strong><small>RX 累计</small></div><div><span class="small muted">出站</span><strong id="detail-transmit">63.2 GB</strong><small>TX 累计</small></div><div><span class="small muted">月套餐余量</span><strong id="detail-remaining">18.6 GB</strong><small>按当前套餐上限</small></div></div>
+            <div class="demo-progress"><span id="detail-progress"></span></div><div class="demo-progress-meta"><span id="detail-progress-label">当前口径占套餐 81.4%</span><span>套餐上限 <strong id="detail-quota-label">100.0 GB</strong></span></div>
+            <div class="demo-live-strip"><span>当前入站 <strong id="detail-rx-rate">0.48 Mbps</strong></span><span>当前出站 <strong id="detail-tx-rate">1.22 Mbps</strong></span><span>采样状态 <strong>正常</strong></span></div>
+            <div class="demo-legend"><span><i></i>入站</span><span class="transmit"><i></i>出站</span><span id="chart-scale" class="small muted">单位：GB / 日</span></div><div id="traffic-chart" class="demo-chart" aria-label="网络流量趋势"></div><div id="chart-labels" class="demo-chart-labels" aria-hidden="true"></div>
+            <div class="demo-breakdown"><div class="demo-breakdown-row" data-breakdown="receive"><span class="kind"><i></i>入站</span><span class="value" id="breakdown-receive">18.2 GB</span><span class="share" id="breakdown-receive-share">22.4% · 1.3 GB/日</span></div><div class="demo-breakdown-row" data-breakdown="transmit"><span class="kind"><i class="transmit"></i>出站</span><span class="value" id="breakdown-transmit">63.2 GB</span><span class="share" id="breakdown-transmit-share">77.6% · 4.5 GB/日</span></div><div class="demo-breakdown-row" data-breakdown="total"><span class="kind"><i></i>总流量</span><span class="value" id="breakdown-total">81.4 GB</span><span class="share" id="breakdown-total-share">100% · 5.8 GB/日</span></div></div>
+            <div class="table-scroll" style="margin-top:18px"><table class="network-table"><thead><tr><th>网卡</th><th>入站累计</th><th>出站累计</th><th>丢包（收 / 发）</th><th>错误（收 / 发）</th></tr></thead><tbody><tr><td class="mono">eth0</td><td id="interface-receive">18.2 GB</td><td id="interface-transmit">63.2 GB</td><td>0 / 0</td><td>0 / 0</td></tr></tbody></table></div>
+          </section>
+
+          <section class="section demo-detail-alert" aria-labelledby="alert-title"><div class="demo-alert-form"><h2 id="alert-title">月流量提醒</h2><p class="sub">仅对当前服务器生效。全局通知渠道在“系统设置”中维护，详情页只勾选发送渠道。</p><label class="demo-toggle-row"><span><strong>启用月流量提醒</strong><small>超过该服务器的提醒阈值后发送一次消息</small></span><span class="demo-switch"><input id="alert-enabled" type="checkbox" checked /><span></span></span></label><div class="demo-form-grid"><label>月套餐上限<span class="demo-input-wrap"><input id="quota-input" type="number" min="1" step="1" value="100" inputmode="decimal" /><span class="demo-input-suffix">GB</span></span></label><label>提醒阈值<span class="demo-input-wrap"><input id="threshold-input" type="number" min="1" step="1" value="80" inputmode="decimal" /><span class="demo-input-suffix">GB</span></span></label></div><fieldset class="demo-fieldset"><legend>提醒统计口径</legend><div class="demo-segmented"><button type="button" class="active" data-alert-scope="total">出入站总流量</button><button type="button" data-alert-scope="transmit">出站</button><button type="button" data-alert-scope="receive">入站</button></div><p id="alert-scope-help" class="sub">出站 + 入站累计超过阈值时提醒。</p></fieldset><fieldset class="demo-fieldset"><legend>发送消息渠道（来自系统设置）</legend><div class="demo-channel-list"><label class="demo-check"><input type="checkbox" checked data-channel="feishu" /> 飞书 · 运维群 <small>已配置</small></label><label class="demo-check"><input type="checkbox" checked data-channel="bark" /> Bark · 我的手机 <small>已配置</small></label><label class="demo-check"><input type="checkbox" data-channel="email" /> 邮件 · 管理员 <small>未配置</small></label></div></fieldset><div class="form-actions"><button id="save-alert" class="primary" type="button"><i data-lucide="save" aria-hidden="true"></i>保存该服务器提醒</button><button id="send-test" type="button"><i data-lucide="send" aria-hidden="true"></i>发送测试提醒</button><span id="settings-dirty" class="small muted"></span></div></div><div id="detail-alert-preview" class="demo-alert-state over"><i data-lucide="triangle-alert" aria-hidden="true"></i><strong id="detail-alert-title">已达到提醒阈值</strong><p id="detail-alert-text">出入站总流量 81.4 GB，超过 80.0 GB；按当前勾选渠道发送提醒。</p></div></section>
+        </div>
+      </div>
+
+      <div id="events-view" hidden><div class="demo-crumb"><span>事件与操作</span></div><section class="demo-page-head" aria-labelledby="events-title"><div><p class="demo-kicker">运行记录</p><h1 id="events-title">事件与操作</h1><p class="sub">原有告警、确认和人工操作记录页面保持不变。</p></div><select id="event-filter" class="demo-event-filter" aria-label="筛选服务器"><option>全部服务器</option><option>服务器 1</option><option>服务器 2</option></select></section><section class="section"><div class="section-title"><h2>当前告警</h2><span class="small muted">1 项</span></div><div class="alert-row"><i data-lucide="triangle-alert" aria-hidden="true"></i><div><strong>服务器 1 · 月流量超过提醒阈值</strong><p class="sub">出入站总流量 81.4 GB，提醒阈值 80.0 GB · 10:42</p></div><span class="badge warn">待确认</span></div></section><section class="section"><div class="section-title"><h2>最近事件</h2><span class="small muted">最近 24 小时</span></div><div class="event-row"><i data-lucide="activity" aria-hidden="true"></i><div><strong>服务器 1 · 网络流量采样</strong><p class="sub">入站 0.48 Mbps · 出站 1.22 Mbps · 10:40</p></div><span class="time">2 分钟前</span></div><div class="event-row"><i data-lucide="circle-check" aria-hidden="true"></i><div><strong>服务器 1 · 探针心跳</strong><p class="sub">采样正常，网卡 eth0 可用 · 10:39</p></div><span class="time">3 分钟前</span></div></section></div>
+
+      <div id="settings-view" hidden><div class="demo-crumb"><span>系统设置</span></div><section class="demo-page-head" aria-labelledby="settings-title"><div><p class="demo-kicker">系统设置</p><h1 id="settings-title">系统设置</h1><p class="sub">全局通知渠道在此配置，所有服务器详情页都可复用。</p></div></section><div class="demo-settings-layout"><aside class="demo-settings-side" aria-label="设置分类"><button type="button"><i data-lucide="server" aria-hidden="true"></i>服务器与探针</button><button type="button"><i data-lucide="container" aria-hidden="true"></i>监控对象</button><button type="button"><i data-lucide="network" aria-hidden="true"></i>流量监控</button><button type="button"><i data-lucide="bell" aria-hidden="true"></i>告警规则</button><button type="button" class="selected"><i data-lucide="send" aria-hidden="true"></i>通知渠道</button><button type="button"><i data-lucide="settings-2" aria-hidden="true"></i>服务设置</button></aside><div class="demo-settings-content"><section class="section" aria-labelledby="global-notification-title"><div class="section-title"><h2 id="global-notification-title">通知渠道</h2><span class="badge good">全局生效</span></div><div class="demo-global-note"><i data-lucide="info" aria-hidden="true"></i>这里配置的渠道会出现在每台服务器详情页的“发送消息渠道”勾选列表中。服务器只保存是否勾选，不重复保存全局凭据。</div><div class="demo-channel-cards"><div class="demo-channel-card"><i data-lucide="message-square" aria-hidden="true"></i><div><strong>飞书</strong><p>Webhook 地址 · 运维群</p></div><span class="badge good">已配置 · 启用</span></div><div class="demo-channel-card"><i data-lucide="smartphone" aria-hidden="true"></i><div><strong>Bark</strong><p>设备密钥 · 我的手机</p></div><span class="badge good">已配置 · 启用</span></div><div class="demo-channel-card"><i data-lucide="mail" aria-hidden="true"></i><div><strong>邮件</strong><p>SMTP 收件地址 · 管理员</p></div><span class="badge">未配置</span></div></div><div class="demo-form-grid"><label>全局通知开关<span class="demo-switch"><input id="global-notify-enabled" type="checkbox" checked /><span></span></span></label><label>重复提醒间隔（分钟）<input type="number" min="1" value="60" /></label></div><div class="form-actions"><button id="save-global" class="primary" type="button"><i data-lucide="save" aria-hidden="true"></i>保存全局设置</button><span class="small muted">演示不会写入服务</span></div></section></div></div></div>
+    </main>
+    <div id="demo-toast" class="demo-toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

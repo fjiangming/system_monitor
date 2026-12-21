@@ -29,6 +29,12 @@ const app = {
   query: "",
   serverFilter: "",
   detail: "",
+  trafficPeriod: "month",
+  trafficScope: "total",
+  trafficData: {},
+  trafficLoading: {},
+  trafficErrors: {},
+  trafficDrafts: {},
   resourceRange: "24h",
   resourcePeaks: null,
   csrf: "",
@@ -162,7 +168,62 @@ function networkView(s) {
     <div class="network-legend small muted"><span class="receive">入站</span><span class="transmit">出站</span><span id="network-scale"></span></div>
     <div class="trend network-trend" id="network-trend" aria-label="最近入站与出站流量趋势"></div>
     ${interfaces.length ? `<div class="table-scroll"><table class="network-table"><thead><tr><th>网卡</th><th>入站 / 出站</th><th>丢包（收 / 发，包/秒）</th><th>错误（收 / 发，包/秒）</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="sub">尚无流量采样</p>'}
+  </section>${trafficView(s)}`;
+}
+function trafficGB(value) {
+  const n = Number(value || 0);
+  if (!n) return "0 GB";
+  return (n / 1e9).toFixed(2) + " GB";
+}
+function trafficScopeLabel(scope) {
+  return scope === "receive" ? "入站" : scope === "transmit" ? "出站" : "出入站总流量";
+}
+function trafficConfig(s) {
+  const stored = s.config.traffic || {};
+  return app.trafficDrafts[s.id] || {
+    enabled: Boolean(stored.enabled),
+    quotaGB: Number(stored.quotaGB || 0),
+    thresholdGB: Number(stored.thresholdGB || 0),
+    scope: stored.scope || "total",
+    channels: Array.isArray(stored.channels) ? [...stored.channels] : [],
+  };
+}
+function channelLabel(channel) {
+  return ({ feishu: "飞书", wecom: "企业微信", bark: "Bark", smtp: "邮件", webhook: "Webhook" })[channel] || channel;
+}
+function trafficView(s) {
+  const key = `${s.id}:${app.trafficPeriod}`;
+  const data = app.trafficData[key];
+  const cfg = trafficConfig(s);
+  if (!data) {
+    if (app.trafficErrors[key]) return `<section class="section traffic-section" aria-label="月流量统计"><div class="section-title"><h2>月流量统计</h2></div><div class="notice error">${esc(app.trafficErrors[key])}</div><div class="form-actions"><button type="button" data-action="traffic-retry">${icon("refresh-cw")}重试</button></div></section>`;
+    if (!app.trafficLoading[key]) loadTraffic(key);
+    return `<section class="section traffic-section" aria-label="月流量统计"><div class="section-title"><h2>月流量统计</h2><span class="small muted">正在读取…</span></div></section>`;
+  }
+  const selected = app.trafficScope === "receive" ? data.receiveBytes : app.trafficScope === "transmit" ? data.transmitBytes : data.totalBytes;
+  const quota = Math.max(0, Number(cfg.quotaGB || 0)) * 1e9;
+  const remaining = app.trafficPeriod === "month" && quota > 0 ? Math.max(0, quota - selected) : null;
+  const percent = quota > 0 ? Math.min(100, selected / quota * 100) : 0;
+  const points = data.points || [];
+  const peak = Math.max(1, ...points.map((p) => p.receiveBytes + p.transmitBytes));
+  const chart = points.length ? `<div class="traffic-chart" role="img" aria-label="${esc(data.label)}网络流量趋势">${points.map((p) => `<span class="traffic-day" title="${esc(p.date)} · 入站 ${trafficGB(p.receiveBytes)} · 出站 ${trafficGB(p.transmitBytes)}"><i class="receive" style="--height:${Math.max(2, p.receiveBytes / peak * 100)}%"></i><i class="transmit" style="--height:${Math.max(2, p.transmitBytes / peak * 100)}%"></i><b>${esc(p.date.slice(5))}</b></span>`).join("")}</div>` : '<p class="small muted">暂无累计流量采样；探针完成两次有效采样后开始统计。</p>';
+  const interfaceRows = (data.interfaces || []).map((item) => `<tr><td class="mono">${esc(item.name)}</td><td>${trafficGB(item.receiveBytes)}</td><td>${trafficGB(item.transmitBytes)}</td><td>${trafficGB(item.receiveBytes + item.transmitBytes)}</td></tr>`).join("");
+  const channels = app.state.notificationChannels || (app.settings ? notificationChannelsFromConfig(app.settings.config.notifications) : []);
+  return `<section class="section traffic-section" aria-label="月流量统计">
+    <div class="section-title"><div><h2>月流量统计</h2><p class="sub">${esc(data.note)}</p></div><span class="small muted">${esc(data.label)}</span></div>
+    <div class="traffic-toolbar"><div><span class="small muted">时间范围</span><div class="segmented" role="group" aria-label="流量统计时间范围">${[["month","当月"],["7d","近 7 天"],["prev","上月"]].map(([value,label]) => `<button type="button" data-action="traffic-period" data-period="${value}" aria-pressed="${app.trafficPeriod === value}">${label}</button>`).join("")}</div></div><div><span class="small muted">显示口径</span><div class="segmented" role="group" aria-label="流量统计口径">${[["total","总流量"],["transmit","出站"],["receive","入站"]].map(([value,label]) => `<button type="button" data-action="traffic-scope" data-scope="${value}" aria-pressed="${app.trafficScope === value}">${label}</button>`).join("")}</div></div></div>
+    <div class="traffic-summary detail-grid"><div><span class="small muted">当前口径</span><strong>${trafficGB(selected)}</strong><small>${trafficScopeLabel(app.trafficScope)}</small></div><div><span class="small muted">入站</span><strong>${trafficGB(data.receiveBytes)}</strong><small>RX 累计</small></div><div><span class="small muted">出站</span><strong>${trafficGB(data.transmitBytes)}</strong><small>TX 累计</small></div><div><span class="small muted">月套餐余量</span><strong>${remaining == null ? "—" : trafficGB(remaining)}</strong><small>${quota > 0 ? `套餐上限 ${trafficGB(quota)}` : "尚未设置套餐上限"}</small></div></div>
+    ${quota > 0 && app.trafficPeriod === "month" ? `<div class="traffic-progress"><span style="width:${percent.toFixed(1)}%"></span></div><div class="traffic-progress-meta"><span>${trafficScopeLabel(app.trafficScope)}占套餐 ${percent.toFixed(1)}%</span><span>套餐上限 ${trafficGB(quota)}</span></div>` : ""}
+    <div class="health-strip"><span>当前入站 ${mbps(networkTotal(s)?.receive)}</span><span>当前出站 ${mbps(networkTotal(s)?.transmit)}</span><span>采样状态 ${fresh(s) ? "正常" : "待采样"}</span></div>
+    <div class="traffic-legend"><span class="receive">入站</span><span class="transmit">出站</span><span class="small muted">单位：GB / 日</span></div>${chart}
+    <div class="traffic-breakdown"><div><span class="receive">入站</span><strong>${trafficGB(data.receiveBytes)}</strong><small>${data.totalBytes ? (data.receiveBytes / data.totalBytes * 100).toFixed(1) : "0.0"}%</small></div><div><span class="transmit">出站</span><strong>${trafficGB(data.transmitBytes)}</strong><small>${data.totalBytes ? (data.transmitBytes / data.totalBytes * 100).toFixed(1) : "0.0"}%</small></div><div><span>总流量</span><strong>${trafficGB(data.totalBytes)}</strong><small>100%</small></div></div>
+    <div class="table-scroll traffic-interface-table"><table><thead><tr><th>网卡</th><th>入站累计</th><th>出站累计</th><th>总流量</th></tr></thead><tbody>${interfaceRows || '<tr><td colspan="4" class="muted">暂无网卡累计数据</td></tr>'}</tbody></table></div>
+    ${admin() ? `<div class="traffic-alert-config"><div class="section-title"><div><h3>月流量提醒</h3><p class="sub">仅对当前服务器生效。全局通知渠道在系统设置中维护。</p></div><span class="badge ${cfg.enabled ? "good" : ""}">${cfg.enabled ? "已启用" : "未启用"}</span></div><label class="check traffic-toggle"><input type="checkbox" data-traffic-bind="enabled" ${cfg.enabled ? "checked" : ""}><span>超过该服务器阈值后发送消息</span></label><div class="form-grid"><label><span>月套餐上限（GB）</span><input type="number" min="1" step="0.1" data-traffic-bind="quotaGB" value="${esc(cfg.quotaGB || "")}"></label><label><span>提醒阈值（GB）</span><input type="number" min="1" step="0.1" data-traffic-bind="thresholdGB" value="${esc(cfg.thresholdGB || "")}"></label></div><fieldset class="traffic-fieldset"><legend>提醒统计口径</legend><div class="segmented">${[["total","出入站总流量"],["transmit","出站"],["receive","入站"]].map(([value,label]) => `<button type="button" data-action="traffic-alert-scope" data-scope="${value}" aria-pressed="${cfg.scope === value}">${label}</button>`).join("")}</div></fieldset><fieldset class="traffic-fieldset"><legend>发送消息渠道（全局已启用）</legend><div class="traffic-channel-list">${channels.map((channel) => `<label class="check"><input type="checkbox" data-traffic-channel="${esc(channel)}" ${cfg.channels.includes(channel) ? "checked" : ""}><span>${channelLabel(channel)}</span></label>`).join("") || '<p class="small muted">请先在系统设置中启用通知渠道</p>'}</div></fieldset><div class="form-actions"><button type="button" class="primary" data-action="traffic-save" data-id="${esc(s.id)}">${icon("save")}保存该服务器提醒</button><button type="button" data-action="traffic-test" data-id="${esc(s.id)}">${icon("send")}发送测试提醒</button></div></div>` : ""}
   </section>`;
+}
+function notificationChannelsFromConfig(config) {
+  if (Array.isArray(config?.enabledChannels)) return config.enabledChannels;
+  return config?.channel ? [config.channel] : [];
 }
 function agentVersionLabel(v, revision) {
   return (v || "未知版本") + (revision ? " · " + revision.slice(0, 12) : "");
@@ -251,6 +312,7 @@ async function bootstrap() {
 }
 async function loadSettings() {
   app.settings = await api("config");
+  app.state.notificationChannels = notificationChannelsFromConfig(app.settings.config.notifications);
   app.draft = clone(app.settings.config);
   app.globalDirty = false;
   app.secrets = {};
@@ -652,6 +714,8 @@ function settingsExtra() {
   }
   if (cat === "notifications") {
     const channel = app.draft.notifications.channel;
+    const enabledChannels = notificationChannelsFromConfig(app.draft.notifications);
+    const channelOptions = [["feishu", "飞书"], ["wecom", "企业微信"], ["bark", "Bark"], ["smtp", "邮件 SMTP"], ["webhook", "通用 Webhook"]];
     let content = "";
     if (channel === "feishu")
       content =
@@ -685,7 +749,7 @@ function settingsExtra() {
           ["notifications.smtpFrom", "发件地址", "email"],
           ["notifications.smtpTo", "收件地址（逗号分隔）", "text"],
         ]) + secretField("smtpPassword", "SMTP 密码");
-    return `<div class="form-section"><h3>${esc(app.draft.notifications.name || "渠道凭据")}</h3><div class="form-grid">${content}</div></div>`;
+    return `<div class="form-section"><h3>全局启用的通知渠道</h3><p class="small muted">服务器详情页只能从这里启用的渠道中勾选；每个渠道的凭据仍在下方分别维护。</p><div class="notification-channel-grid">${channelOptions.map(([value, label]) => `<label class="check"><input type="checkbox" data-global-channel="${value}" ${enabledChannels.includes(value) ? "checked" : ""}><span>${label}</span></label>`).join("")}</div><h3>${esc(app.draft.notifications.name || "渠道凭据")}</h3><div class="form-grid">${content}</div></div>`;
   }
   if (cat === "service")
     return `<div class="form-section"><h3>当前服务</h3><p class="mono small">${esc(app.settings.activeService.listenAddress)}:${app.settings.activeService.listenPort} · ${app.settings.activeService.tlsMode === "builtin" ? "HTTPS" : "HTTP / 反向代理"}</p>${app.draft.service.tlsMode === "builtin" ? `<div class="form-grid">${secretField("tlsCertificate", "PEM 证书链", true)}${secretField("tlsPrivateKey", "PEM 私钥", true)}</div>` : ""}</div>`;
@@ -842,6 +906,22 @@ async function loadTrend() {
     }
   } catch {}
 }
+async function loadTraffic(key) {
+  const [serverID, period] = key.split(":");
+  if (app.trafficLoading[key]) return;
+  app.trafficLoading[key] = true;
+  try {
+    const data = await api("traffic?id=" + encodeURIComponent(serverID) + "&range=" + encodeURIComponent(period));
+    app.trafficData[key] = data;
+    delete app.trafficErrors[key];
+    if (app.detail === serverID && app.view === "monitor" && `${serverID}:${app.trafficPeriod}` === key) render();
+  } catch (e) {
+    app.trafficErrors[key] = e.message;
+    if (app.detail === serverID && app.view === "monitor") render();
+  } finally {
+    delete app.trafficLoading[key];
+  }
+}
 async function action(el) {
   const a = el.dataset.action;
   switch (a) {
@@ -876,6 +956,7 @@ async function action(el) {
       render();
       break;
     case "refresh":
+      if (app.detail) delete app.trafficData[`${app.detail}:${app.trafficPeriod}`];
       await refresh();
       message("状态已刷新");
       break;
@@ -883,9 +964,56 @@ async function action(el) {
       app.resourceRange = el.dataset.range;
       render();
       break;
+    case "traffic-period":
+      app.trafficPeriod = el.dataset.period;
+      render();
+      break;
+    case "traffic-scope":
+      app.trafficScope = el.dataset.scope;
+      render();
+      break;
+    case "traffic-retry": {
+      const key = `${app.detail}:${app.trafficPeriod}`;
+      delete app.trafficErrors[key];
+      delete app.trafficData[key];
+      render();
+      break;
+    }
+    case "traffic-alert-scope": {
+      const current = app.state.servers.find((x) => x.id === app.detail);
+      if (!current) break;
+      const cfg = trafficConfig(current);
+      cfg.scope = el.dataset.scope;
+      app.trafficDrafts[current.id] = cfg;
+      render();
+      break;
+    }
+    case "traffic-save": {
+      if (!admin()) throw Error("此操作需要管理员权限");
+      const current = app.state.servers.find((x) => x.id === el.dataset.id);
+      if (!current) throw Error("服务器不存在");
+      const cfg = trafficConfig(current);
+      if (cfg.enabled && (!cfg.quotaGB || !cfg.thresholdGB || cfg.thresholdGB > cfg.quotaGB)) throw Error("请填写有效的套餐上限和提醒阈值");
+      const next = clone(current.config);
+      next.traffic = cfg;
+      await api("server/save", { id: current.id, revision: current.revision, config: next });
+      delete app.trafficDrafts[current.id];
+      await loadState();
+      message("该服务器的月流量提醒已保存");
+      render();
+      break;
+    }
+    case "traffic-test":
+      if (!admin()) throw Error("此操作需要管理员权限");
+      if (app.trafficDrafts[el.dataset.id]) throw Error("请先保存当前服务器提醒设置");
+      await api("traffic/test", { id: el.dataset.id });
+      message("测试通知已发送到该服务器勾选的渠道");
+      break;
     case "detail":
       app.detail = el.dataset.id;
       app.view = "monitor";
+      app.trafficPeriod = "month";
+      app.trafficScope = "total";
       render();
       break;
     case "back":
@@ -1149,6 +1277,18 @@ document.addEventListener("input", (e) => {
     else app.clearSecrets.delete(el.dataset.clearSecret);
     app.globalDirty = true;
   }
+  if (el.dataset.globalChannel) {
+    const selected = new Set(notificationChannelsFromConfig(app.draft.notifications));
+    if (el.checked) selected.add(el.dataset.globalChannel);
+    else selected.delete(el.dataset.globalChannel);
+    app.draft.notifications.enabledChannels = [...selected];
+    app.globalDirty = true;
+    if (!(app.draft.notifications.enabledChannels || []).includes(app.draft.notifications.channel) && app.draft.notifications.enabledChannels.length) {
+      app.draft.notifications.channel = app.draft.notifications.enabledChannels[0];
+      render();
+    }
+    if ($("#dirty-status")) $("#dirty-status").textContent = "有未保存修改";
+  }
   if (el.dataset.container) {
     const name = el.dataset.container;
     const existing = app.state.servers
@@ -1164,6 +1304,25 @@ document.addEventListener("input", (e) => {
     app.server.containers[name] = rule;
     app.serverDirty = true;
     render();
+  }
+  if (el.dataset.trafficBind) {
+    const current = app.state.servers.find((x) => x.id === app.detail);
+    if (current) {
+      const cfg = trafficConfig(current);
+      cfg[el.dataset.trafficBind] = el.type === "checkbox" ? el.checked : Number(el.value);
+      app.trafficDrafts[current.id] = cfg;
+    }
+  }
+  if (el.dataset.trafficChannel) {
+    const current = app.state.servers.find((x) => x.id === app.detail);
+    if (current) {
+      const cfg = trafficConfig(current);
+      const setChannels = new Set(cfg.channels || []);
+      if (el.checked) setChannels.add(el.dataset.trafficChannel);
+      else setChannels.delete(el.dataset.trafficChannel);
+      cfg.channels = [...setChannels];
+      app.trafficDrafts[current.id] = cfg;
+    }
   }
   if (["server-query", "event-query"].includes(el.id)) {
     app.query = el.value;

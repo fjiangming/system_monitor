@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS alerts(k TEXT PRIMARY KEY,server_id TEXT NOT NULL,lev
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT,server_id TEXT NOT NULL,at INTEGER NOT NULL,cpu REAL NOT NULL,memory REAL NOT NULL,restarts TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS history_server ON history(server_id,at);
 CREATE TABLE IF NOT EXISTS resource_history(sample_id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,cores INTEGER NOT NULL,cpu_valid INTEGER NOT NULL,memory_valid INTEGER NOT NULL,memory_used INTEGER NOT NULL,memory_total INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS network_history(sample_id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,receive REAL NOT NULL,transmit REAL NOT NULL,packets REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS network_history(sample_id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,receive REAL NOT NULL,transmit REAL NOT NULL,packets REAL NOT NULL,receive_bytes INTEGER NOT NULL DEFAULT 0,transmit_bytes INTEGER NOT NULL DEFAULT 0,interface_bytes TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS network_learning(sample_id INTEGER PRIMARY KEY REFERENCES network_history(sample_id) ON DELETE CASCADE,interfaces TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS network_status(server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS check_results(server_id TEXT NOT NULL,id TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(server_id,id));
@@ -110,6 +110,24 @@ CREATE TABLE IF NOT EXISTS login_limits(k TEXT PRIMARY KEY,failures INTEGER NOT 
 	if _, e = db.Exec(schema); e != nil {
 		db.Close()
 		return nil, e
+	}
+	for _, column := range []struct{ name, definition string }{
+		{"receive_bytes", "INTEGER NOT NULL DEFAULT 0"},
+		{"transmit_bytes", "INTEGER NOT NULL DEFAULT 0"},
+		{"interface_bytes", "TEXT NOT NULL DEFAULT '{}'"},
+	} {
+		if !columnExists(db, "network_history", column.name) {
+			if _, e = db.Exec("ALTER TABLE network_history ADD COLUMN " + column.name + " " + column.definition); e != nil {
+				db.Close()
+				return nil, e
+			}
+		}
+	}
+	if !columnExists(db, "outbox", "channel") {
+		if _, e = db.Exec("ALTER TABLE outbox ADD COLUMN channel TEXT NOT NULL DEFAULT ''"); e != nil {
+			db.Close()
+			return nil, e
+		}
 	}
 	for k, v := range map[string]string{"config": encode(defaultConfig(root)), "revision": "1", "activeService": encode(defaultConfig(root).Service)} {
 		if _, e = db.Exec(`INSERT OR IGNORE INTO meta(k,v) VALUES(?,?)`, k, v); e != nil {
@@ -136,6 +154,22 @@ CREATE TABLE IF NOT EXISTS login_limits(k TEXT PRIMARY KEY,failures INTEGER NOT 
 	_ = os.Chmod(filepath.Join(root, "monitor.db"), 0600)
 	s.setDatabaseLimit()
 	return s, nil
+}
+func columnExists(db *sql.DB, table, column string) bool {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var def any
+		if rows.Scan(&cid, &name, &typ, &notnull, &def, &pk) == nil && name == column {
+			return true
+		}
+	}
+	return false
 }
 func (s *Store) Close() error { return s.DB.Close() }
 func (s *Store) meta(key string) string {
@@ -396,6 +430,12 @@ func (s *Store) SaveServer(id string, c ServerConfig, rev int64) (string, error)
 	if c.Checks == nil {
 		c.Checks = []HTTPCheck{}
 	}
+	if c.Traffic.Scope == "" {
+		c.Traffic.Scope = "total"
+	}
+	if c.Traffic.Channels == nil {
+		c.Traffic.Channels = []string{}
+	}
 	if e := c.Validate(); e != nil {
 		return "", e
 	}
@@ -506,7 +546,32 @@ func (s *Store) SaveSample(id string, snapshot *Snapshot) error {
 		return e
 	}
 	if network, ready := networkTotals(snapshot.Network); ready {
-		if _, e = tx.Exec(`INSERT INTO network_history(sample_id,receive,transmit,packets) VALUES(?,?,?,?)`, sampleID, network.ReceiveBytesPerSecond, network.TransmitBytesPerSecond, network.ReceivePacketsPerSecond); e != nil {
+		receiveDelta, transmitDelta := network.ReceiveBytesDelta, network.TransmitBytesDelta
+		// Older probes only sent rates. Estimate the interval bytes when no
+		// cumulative counters are present so upgrades do not create a blank month.
+		if network.ReceiveBytesTotal == 0 && network.TransmitBytesTotal == 0 && (network.ReceiveBytesPerSecond > 0 || network.TransmitBytesPerSecond > 0) {
+			var previousAt int64
+			_ = tx.QueryRow(`SELECT at FROM history WHERE server_id=? ORDER BY at DESC LIMIT 1`, id).Scan(&previousAt)
+			elapsed := snapshot.At - previousAt
+			if previousAt > 0 && elapsed > 0 && elapsed <= 600 {
+				receiveDelta = uint64(network.ReceiveBytesPerSecond * float64(elapsed))
+				transmitDelta = uint64(network.TransmitBytesPerSecond * float64(elapsed))
+			}
+		}
+		interfaceBytes := map[string][2]uint64{}
+		for _, iface := range snapshot.Network {
+			if iface.Ready {
+				rx, txBytes := iface.ReceiveBytesDelta, iface.TransmitBytesDelta
+				if receiveDelta > 0 && network.ReceiveBytesDelta == 0 && network.ReceiveBytesTotal == 0 && network.ReceiveBytesPerSecond > 0 {
+					rx = uint64(float64(receiveDelta) * iface.ReceiveBytesPerSecond / network.ReceiveBytesPerSecond)
+				}
+				if transmitDelta > 0 && network.TransmitBytesDelta == 0 && network.TransmitBytesTotal == 0 && network.TransmitBytesPerSecond > 0 {
+					txBytes = uint64(float64(transmitDelta) * iface.TransmitBytesPerSecond / network.TransmitBytesPerSecond)
+				}
+				interfaceBytes[iface.Name] = [2]uint64{rx, txBytes}
+			}
+		}
+		if _, e = tx.Exec(`INSERT INTO network_history(sample_id,receive,transmit,packets,receive_bytes,transmit_bytes,interface_bytes) VALUES(?,?,?,?,?,?,?)`, sampleID, network.ReceiveBytesPerSecond, network.TransmitBytesPerSecond, network.ReceivePacketsPerSecond, receiveDelta, transmitDelta, encode(interfaceBytes)); e != nil {
 			return e
 		}
 	}
@@ -677,8 +742,20 @@ func (s *Store) Alerts(server string) []Alert {
 	return out
 }
 func (s *Store) QueueNotice(message string) {
+	c, _ := s.Config()
+	s.QueueNoticeChannels(notificationChannels(c), message)
+}
+func (s *Store) QueueNoticeChannels(channels []string, message string) {
 	c, rev := s.Config()
-	_, _ = s.DB.Exec(`INSERT INTO outbox(message,revision,due) VALUES(?,?,?)`, message, rev, unixNow()+int64(c.Notifications.GroupWindow))
+	channels = effectiveNotificationChannels(c, channels)
+	seen := map[string]bool{}
+	for _, channel := range channels {
+		if !notificationChannelNames[channel] || seen[channel] {
+			continue
+		}
+		seen[channel] = true
+		_, _ = s.DB.Exec(`INSERT INTO outbox(message,revision,due,channel) VALUES(?,?,?,?)`, message, rev, unixNow()+int64(c.Notifications.GroupWindow), channel)
+	}
 }
 func (s *Store) SnapshotTo(destination string) error {
 	if _, e := os.Stat(destination); e == nil {
@@ -707,6 +784,90 @@ func (s *Store) History(id string) []map[string]any {
 		}
 	}
 	return out
+}
+func (s *Store) Traffic(id, period string) (TrafficUsage, error) {
+	server, err := s.Server(id)
+	if err != nil {
+		return TrafficUsage{}, err
+	}
+	if period == "" {
+		period = "month"
+	}
+	c, _ := s.Config()
+	loc, e := time.LoadLocation(c.Service.Timezone)
+	if e != nil || loc == nil {
+		loc = time.UTC
+	}
+	now := time.Now().In(loc)
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
+	end := now
+	label, note := "当月", "自然月累计，按服务时区计算"
+	switch period {
+	case "7d":
+		start = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, -6)
+		label, note = "近 7 天", "最近 7 个自然日，按服务时区计算"
+	case "prev":
+		end = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
+		start = end.AddDate(0, -1, 0)
+		label, note = "上月", "上一个自然月，按服务时区计算"
+	case "month":
+	default:
+		return TrafficUsage{}, errors.New("统计范围仅支持 month、7d 或 prev")
+	}
+	usage := TrafficUsage{ServerID: id, Period: period, Label: label, Note: note, Start: start.Unix(), End: end.Unix(), Points: []TrafficPoint{}, Interfaces: []TrafficInterfaceUsage{}, Alert: server.Config.Traffic}
+	upper := usage.End
+	if period != "prev" {
+		upper++
+	}
+	rows, e := s.DB.Query(`SELECT h.at,COALESCE(n.receive_bytes,0),COALESCE(n.transmit_bytes,0),COALESCE(n.interface_bytes,'{}') FROM history h JOIN network_history n ON n.sample_id=h.id WHERE h.server_id=? AND h.at>=? AND h.at<? ORDER BY h.at`, id, usage.Start, upper)
+	if e != nil {
+		return usage, e
+	}
+	defer rows.Close()
+	points := map[string]*TrafficPoint{}
+	interfaces := map[string]*TrafficInterfaceUsage{}
+	for rows.Next() {
+		var at, receive, transmit int64
+		var raw string
+		if e = rows.Scan(&at, &receive, &transmit, &raw); e != nil {
+			return usage, e
+		}
+		if receive < 0 || transmit < 0 {
+			continue
+		}
+		rx, tx := uint64(receive), uint64(transmit)
+		usage.ReceiveBytes += rx
+		usage.TransmitBytes += tx
+		if p := points[time.Unix(at, 0).In(loc).Format("2006-01-02")]; p != nil {
+			p.ReceiveBytes += rx
+			p.TransmitBytes += tx
+		} else {
+			key := time.Unix(at, 0).In(loc).Format("2006-01-02")
+			points[key] = &TrafficPoint{Date: key, ReceiveBytes: rx, TransmitBytes: tx}
+		}
+		var values map[string][2]uint64
+		if json.Unmarshal([]byte(raw), &values) == nil {
+			for name, pair := range values {
+				v := interfaces[name]
+				if v == nil {
+					v = &TrafficInterfaceUsage{Name: name}
+					interfaces[name] = v
+				}
+				v.ReceiveBytes += pair[0]
+				v.TransmitBytes += pair[1]
+			}
+		}
+	}
+	for _, p := range points {
+		usage.Points = append(usage.Points, *p)
+	}
+	for _, v := range interfaces {
+		usage.Interfaces = append(usage.Interfaces, *v)
+	}
+	sort.Slice(usage.Points, func(i, j int) bool { return usage.Points[i].Date < usage.Points[j].Date })
+	sort.Slice(usage.Interfaces, func(i, j int) bool { return usage.Interfaces[i].Name < usage.Interfaces[j].Name })
+	usage.TotalBytes = usage.ReceiveBytes + usage.TransmitBytes
+	return usage, nil
 }
 func (s *Store) ExpireJobs() {
 	s.expireAgentUpdates()

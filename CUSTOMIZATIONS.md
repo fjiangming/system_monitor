@@ -491,3 +491,56 @@ do not create another feature branch. Check the workflow and published image
 revision after pushing. The local verification above applies. This authorization
 does not include connecting to or updating production servers, restarting agents,
 or changing production data.
+
+## 2026-12-21: Monthly traffic quota demo
+
+The user requested a demo before implementation of calendar-month traffic usage
+and threshold notifications. This source-only preview is intentionally not the
+production feature and does not change the database, APIs, collectors or
+notification workers.
+
+- `web/monthly-traffic-demo.html`, `web/monthly-traffic-demo.js`: add an
+  interactive, responsive preview served at `/monthly-traffic-demo.html`.
+  The preview now follows the existing `运行监控`、`事件与操作` and `系统设置`
+  navigation as one whole shell. The monitor starts with a server list; opening
+  one server reveals its detail-page network area with month (default), recent
+  7-day and previous-month ranges, inbound/outbound/combined totals, and the
+  server-specific monthly alert form. Server detail only selects which global
+  notification channels to use; channel configuration remains in the global
+  `系统设置 → 通知渠道` page. It uses sample data and simulated save/test
+  actions only; it never writes service state.
+
+No configuration or production behavior changed. No automated tests were added
+for this isolated preview; JavaScript syntax verification is the applicable
+check before review.
+
+## 2026-12-21: Monthly traffic monitoring implementation
+
+The user approved the latest demo for production implementation. This change
+adds per-server calendar-month traffic accounting and threshold notifications;
+it does not connect to or deploy any server.
+
+- `network.go`, `network_linux.go`, `model.go`: carry interface byte counters
+  and per-sample counter deltas in authenticated agent snapshots. Counter
+  resets remain unavailable rather than being counted as usage. Older probes
+  that only report rates receive a bounded interval estimate during migration.
+- `store.go`: add additive SQLite columns for traffic deltas, per-interface
+  usage and notification-channel routing. Aggregate current month, previous
+  month and recent seven-day usage in the configured service timezone, with
+  daily points and per-interface totals. Existing databases remain readable.
+- `model.go`, `api.go`, `monitor.go`, `notify.go`: add per-server monthly quota,
+  threshold, inbound/outbound/combined scope and channel selection. Add the
+  authenticated `/api/traffic` read endpoint, selected-channel test delivery,
+  global notification channel allow-listing and a monthly threshold alert that
+  uses the existing durable notification outbox.
+- `web/app.js`, `web/app.css`: integrate monthly traffic controls, quota
+  progress, daily trend, interface breakdown and per-server reminder settings
+  into the existing server detail page. System notification settings now
+  expose the global channel allow-list; credentials remain managed by the
+  existing channel forms.
+- `traffic_test.go`: cover counter deltas, monthly aggregation and alerting,
+  and deduplicated channel routing.
+
+Verification: `go test ./...`, `node --check web/app.js`, and the complete
+Playwright browser suite passed. No deployment or production connection was
+performed.
