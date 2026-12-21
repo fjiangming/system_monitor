@@ -33,7 +33,16 @@ func (p *collector) collect(ctx context.Context, c ServerConfig) Snapshot {
 	s.Hostname, _ = os.Hostname()
 	var networkErr error
 	s.Network, networkErr = p.network.collect(c)
+	s.NetworkCounters = p.network.countersPresent
+	s.NetworkIntervalStart = p.network.intervalStart
+	s.NetworkIntervalEnd = p.network.intervalEnd
+	s.NetworkIntervalComplete = p.network.intervalComplete
 	if networkErr != nil {
+		// A missing or unreadable selected interface invalidates the complete
+		// interval even when another interface was sampled successfully.  Keep
+		// the boundary marker so the hub can report the gap instead of silently
+		// treating it as zero traffic.
+		s.NetworkIntervalComplete = false
 		s.Errors = append(s.Errors, networkErr.Error())
 	}
 	b, e := os.ReadFile("/proc/stat")

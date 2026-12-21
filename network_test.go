@@ -57,6 +57,13 @@ func TestNetworkRatesHandleResetsAndMissingInterfaces(t *testing.T) {
 	if got := sampler.sample(at.Add(122*time.Second), replaced, time.Minute)[0]; got.Ready {
 		t.Fatal("disappeared interface retained its baseline")
 	}
+	setChanged := map[string]networkCounters{
+		"eth0": {index: 2, values: next["eth0"].values},
+		"eth1": {index: 4, values: next["eth0"].values},
+	}
+	if got := sampler.sample(at.Add(123*time.Second), setChanged, time.Minute); len(got) != 2 || got[0].Ready || got[1].Ready {
+		t.Fatal("interface set change reused a partial counter baseline")
+	}
 	if _, ready := networkTotals([]NetworkInterface{{Name: "eth0", Ready: true, ReceiveBytesPerSecond: 10}, {Name: "eth1"}}); ready {
 		t.Fatal("partial rates reported a complete total")
 	}

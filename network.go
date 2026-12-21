@@ -17,6 +17,13 @@ type networkCounters struct {
 type networkSampler struct {
 	at       time.Time
 	previous map[string]networkCounters
+	// The last collection interval is exported to the collector through these
+	// fields.  Keeping it on the sampler avoids deriving interval boundaries
+	// from hub receipt times, which would make counter accounting imprecise.
+	intervalStart    int64
+	intervalEnd      int64
+	countersPresent  bool
+	intervalComplete bool
 }
 
 func parseNetworkCounters(data string) (map[string]networkCounters, error) {
@@ -79,11 +86,25 @@ func defaultNetworkInterfaces(ipv4, ipv6 string) []string {
 
 func (p *networkSampler) sample(now time.Time, current map[string]networkCounters, maxGap time.Duration) []NetworkInterface {
 	out := make([]NetworkInterface, 0, len(current))
+	p.intervalStart, p.intervalEnd = 0, 0
+	p.countersPresent, p.intervalComplete = len(current) > 0, false
+	if !p.at.IsZero() && now.After(p.at) {
+		p.intervalStart, p.intervalEnd = p.at.Unix(), now.Unix()
+	}
 	elapsed := now.Sub(p.at)
+	sameInterfaces := len(current) == len(p.previous)
+	if sameInterfaces {
+		for name := range current {
+			if _, ok := p.previous[name]; !ok {
+				sameInterfaces = false
+				break
+			}
+		}
+	}
 	for name, c := range current {
 		v := NetworkInterface{Name: name, ReceiveBytesTotal: c.values[0], TransmitBytesTotal: c.values[4]}
 		before, ok := p.previous[name]
-		v.Ready = ok && c.index == before.index && elapsed > 0 && elapsed <= maxGap
+		v.Ready = sameInterfaces && ok && c.index == before.index && elapsed > 0 && elapsed <= maxGap
 		for i, value := range c.values {
 			if value < before.values[i] {
 				v.Ready = false
@@ -99,6 +120,15 @@ func (p *networkSampler) sample(now time.Time, current map[string]networkCounter
 		}
 		out = append(out, v)
 	}
+	if len(current) > 0 && len(out) == len(current) {
+		p.intervalComplete = true
+		for _, v := range out {
+			if !v.Ready {
+				p.intervalComplete = false
+				break
+			}
+		}
+	}
 	p.at, p.previous = now, current
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -111,6 +141,9 @@ func networkTotals(interfaces []NetworkInterface) (NetworkInterface, bool) {
 	}
 	for _, v := range interfaces {
 		if !v.Ready {
+			return NetworkInterface{}, false
+		}
+		if ^uint64(0)-total.ReceiveBytesDelta < v.ReceiveBytesDelta || ^uint64(0)-total.TransmitBytesDelta < v.TransmitBytesDelta {
 			return NetworkInterface{}, false
 		}
 		total.ReceiveBytesPerSecond += v.ReceiveBytesPerSecond

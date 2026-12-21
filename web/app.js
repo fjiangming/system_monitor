@@ -30,6 +30,8 @@ const app = {
   serverFilter: "",
   detail: "",
   trafficPeriod: "month",
+  trafficCustomStart: "",
+  trafficCustomEnd: "",
   trafficScope: "total",
   trafficData: {},
   trafficLoading: {},
@@ -191,14 +193,21 @@ function trafficConfig(s) {
 function channelLabel(channel) {
   return ({ feishu: "飞书", wecom: "企业微信", bark: "Bark", smtp: "邮件", webhook: "Webhook" })[channel] || channel;
 }
+function trafficToolbar() {
+  const periods = [["month", "当月"], ["7d", "近 7 天"], ["prev", "上月"], ["boot", "开机以来"], ["custom", "自定义"]];
+  return `<div class="traffic-toolbar"><div><span class="small muted">时间范围</span><div class="segmented traffic-periods" role="group" aria-label="流量统计时间范围">${periods.map(([value, label]) => `<button type="button" data-action="traffic-period" data-period="${value}" aria-pressed="${app.trafficPeriod === value}">${label}</button>`).join("")}</div></div><div><span class="small muted">显示口径</span><div class="segmented" role="group" aria-label="流量统计口径">${[["total", "总流量"], ["transmit", "出站"], ["receive", "入站"]].map(([value, label]) => `<button type="button" data-action="traffic-scope" data-scope="${value}" aria-pressed="${app.trafficScope === value}">${label}</button>`).join("")}</div></div>${app.trafficPeriod === "custom" ? `<div class="traffic-custom-range"><label><span class="small muted">开始（服务时区）</span><input type="datetime-local" id="traffic-custom-start" value="${esc(app.trafficCustomStart)}"></label><label><span class="small muted">结束（不含）</span><input type="datetime-local" id="traffic-custom-end" value="${esc(app.trafficCustomEnd)}"></label><button type="button" data-action="traffic-custom-load">查询</button></div>` : ""}</div>`;
+}
 function trafficView(s) {
   const key = `${s.id}:${app.trafficPeriod}`;
   const data = app.trafficData[key];
   const cfg = trafficConfig(s);
+  if (app.trafficPeriod === "custom" && (!app.trafficCustomStart || !app.trafficCustomEnd)) {
+    return `<section class="section traffic-section" aria-label="月流量统计"><div class="section-title"><div><h2>网络流量统计</h2><p class="sub">选择服务时区内的开始和结束时间，按内核计数器区间查询。</p></div></div>${trafficToolbar()}<div class="notice">请先选择完整的自定义时间范围。</div></section>`;
+  }
   if (!data) {
-    if (app.trafficErrors[key]) return `<section class="section traffic-section" aria-label="月流量统计"><div class="section-title"><h2>月流量统计</h2></div><div class="notice error">${esc(app.trafficErrors[key])}</div><div class="form-actions"><button type="button" data-action="traffic-retry">${icon("refresh-cw")}重试</button></div></section>`;
+    if (app.trafficErrors[key]) return `<section class="section traffic-section" aria-label="月流量统计"><div class="section-title"><h2>网络流量统计</h2></div>${trafficToolbar()}<div class="notice error">${esc(app.trafficErrors[key])}</div><div class="form-actions"><button type="button" data-action="traffic-retry">${icon("refresh-cw")}重试</button></div></section>`;
     if (!app.trafficLoading[key]) loadTraffic(key);
-    return `<section class="section traffic-section" aria-label="月流量统计"><div class="section-title"><h2>月流量统计</h2><span class="small muted">正在读取…</span></div></section>`;
+    return `<section class="section traffic-section" aria-label="月流量统计"><div class="section-title"><h2>网络流量统计</h2><span class="small muted">正在读取…</span></div>${trafficToolbar()}</section>`;
   }
   const selected = app.trafficScope === "receive" ? data.receiveBytes : app.trafficScope === "transmit" ? data.transmitBytes : data.totalBytes;
   const quota = Math.max(0, Number(cfg.quotaGB || 0)) * 1e9;
@@ -209,9 +218,11 @@ function trafficView(s) {
   const chart = points.length ? `<div class="traffic-chart" role="img" aria-label="${esc(data.label)}网络流量趋势">${points.map((p) => `<span class="traffic-day" title="${esc(p.date)} · 入站 ${trafficGB(p.receiveBytes)} · 出站 ${trafficGB(p.transmitBytes)}"><i class="receive" style="--height:${Math.max(2, p.receiveBytes / peak * 100)}%"></i><i class="transmit" style="--height:${Math.max(2, p.transmitBytes / peak * 100)}%"></i><b>${esc(p.date.slice(5))}</b></span>`).join("")}</div>` : '<p class="small muted">暂无累计流量采样；探针完成两次有效采样后开始统计。</p>';
   const interfaceRows = (data.interfaces || []).map((item) => `<tr><td class="mono">${esc(item.name)}</td><td>${trafficGB(item.receiveBytes)}</td><td>${trafficGB(item.transmitBytes)}</td><td>${trafficGB(item.receiveBytes + item.transmitBytes)}</td></tr>`).join("");
   const channels = app.state.notificationChannels || (app.settings ? notificationChannelsFromConfig(app.settings.config.notifications) : []);
+  const completeness = data.exact ? '<div class="notice success">已完整覆盖所选时间范围，数据来自连续的内核计数器差值。</div>' : `<div class="notice warning">${data.estimated ? "旧版记录缺少区间边界，仅作估算。" : `所选范围有 ${Math.max(0, Number(data.missingSeconds || 0))} 秒未覆盖，仅显示已知完整区间流量。`} 请勿将当前数值当作完整范围总量。</div>`;
   return `<section class="section traffic-section" aria-label="月流量统计">
-    <div class="section-title"><div><h2>月流量统计</h2><p class="sub">${esc(data.note)}</p></div><span class="small muted">${esc(data.label)}</span></div>
-    <div class="traffic-toolbar"><div><span class="small muted">时间范围</span><div class="segmented" role="group" aria-label="流量统计时间范围">${[["month","当月"],["7d","近 7 天"],["prev","上月"]].map(([value,label]) => `<button type="button" data-action="traffic-period" data-period="${value}" aria-pressed="${app.trafficPeriod === value}">${label}</button>`).join("")}</div></div><div><span class="small muted">显示口径</span><div class="segmented" role="group" aria-label="流量统计口径">${[["total","总流量"],["transmit","出站"],["receive","入站"]].map(([value,label]) => `<button type="button" data-action="traffic-scope" data-scope="${value}" aria-pressed="${app.trafficScope === value}">${label}</button>`).join("")}</div></div></div>
+    <div class="section-title"><div><h2>网络流量统计</h2><p class="sub">${esc(data.note)}</p></div><span class="small muted">${esc(data.label)}</span></div>
+    ${trafficToolbar()}
+    ${completeness}
     <div class="traffic-summary detail-grid"><div><span class="small muted">当前口径</span><strong>${trafficGB(selected)}</strong><small>${trafficScopeLabel(app.trafficScope)}</small></div><div><span class="small muted">入站</span><strong>${trafficGB(data.receiveBytes)}</strong><small>RX 累计</small></div><div><span class="small muted">出站</span><strong>${trafficGB(data.transmitBytes)}</strong><small>TX 累计</small></div><div><span class="small muted">月套餐余量</span><strong>${remaining == null ? "—" : trafficGB(remaining)}</strong><small>${quota > 0 ? `套餐上限 ${trafficGB(quota)}` : "尚未设置套餐上限"}</small></div></div>
     ${quota > 0 && app.trafficPeriod === "month" ? `<div class="traffic-progress"><span style="width:${percent.toFixed(1)}%"></span></div><div class="traffic-progress-meta"><span>${trafficScopeLabel(app.trafficScope)}占套餐 ${percent.toFixed(1)}%</span><span>套餐上限 ${trafficGB(quota)}</span></div>` : ""}
     <div class="health-strip"><span>当前入站 ${mbps(networkTotal(s)?.receive)}</span><span>当前出站 ${mbps(networkTotal(s)?.transmit)}</span><span>采样状态 ${fresh(s) ? "正常" : "待采样"}</span></div>
@@ -624,6 +635,7 @@ const schemas = {
   storage: [
     ["storage.dataDirectory", "数据目录（绝对路径）", "text"],
     ["storage.metricsDays", "指标保留（天）", "number", 1, 365],
+    ["storage.trafficDays", "精准流量保留（天）", "number", 1, 730],
     ["storage.eventsDays", "事件保留（天）", "number", 1, 365],
     ["storage.auditDays", "操作审计保留（天）", "number", 1, 730],
     ["storage.logDays", "运行日志保留（天）", "number", 1, 90],
@@ -754,7 +766,7 @@ function settingsExtra() {
   if (cat === "service")
     return `<div class="form-section"><h3>当前服务</h3><p class="mono small">${esc(app.settings.activeService.listenAddress)}:${app.settings.activeService.listenPort} · ${app.settings.activeService.tlsMode === "builtin" ? "HTTPS" : "HTTP / 反向代理"}</p>${app.draft.service.tlsMode === "builtin" ? `<div class="form-grid">${secretField("tlsCertificate", "PEM 证书链", true)}${secretField("tlsPrivateKey", "PEM 私钥", true)}</div>` : ""}</div>`;
   if (cat === "storage")
-    return `<div class="form-section"><h3>当前数据目录</h3><p class="mono small">${esc(app.settings.activeData)}</p><div class="form-actions">${button("backup-data", "database-backup", "立即备份监控数据")}</div></div>`;
+    return `<div class="form-section"><h3>当前数据目录</h3><p class="mono small">${esc(app.settings.activeData)}</p><p class="small muted">精准流量按内核计数器区间独立保留，不受普通指标保留天数影响。</p><div class="form-actions">${button("backup-data", "database-backup", "立即备份监控数据")}</div></div>`;
   if (cat === "backup") {
     const snap = app.state.servers.find((x) => x.id === app.serverID)?.snapshot;
     return `<div class="form-section"><h3>最近报告</h3><div class="health-strip"><span>完成：${esc(time(snap?.backup?.successAt))}</span><span>服务恢复：${snap?.backup?.servicesHealthy ? "健康" : "待核实"}</span></div><p class="small muted">${esc(snap?.backup?.error)}</p></div>`;
@@ -911,7 +923,11 @@ async function loadTraffic(key) {
   if (app.trafficLoading[key]) return;
   app.trafficLoading[key] = true;
   try {
-    const data = await api("traffic?id=" + encodeURIComponent(serverID) + "&range=" + encodeURIComponent(period));
+    let query = "traffic?id=" + encodeURIComponent(serverID) + "&range=" + encodeURIComponent(period);
+    if (period === "custom") {
+      query += "&start=" + encodeURIComponent(app.trafficCustomStart) + "&end=" + encodeURIComponent(app.trafficCustomEnd);
+    }
+    const data = await api(query);
     app.trafficData[key] = data;
     delete app.trafficErrors[key];
     if (app.detail === serverID && app.view === "monitor" && `${serverID}:${app.trafficPeriod}` === key) render();
@@ -966,6 +982,10 @@ async function action(el) {
       break;
     case "traffic-period":
       app.trafficPeriod = el.dataset.period;
+      if (app.trafficPeriod !== "custom") {
+        app.trafficCustomStart = "";
+        app.trafficCustomEnd = "";
+      }
       render();
       break;
     case "traffic-scope":
@@ -974,6 +994,18 @@ async function action(el) {
       break;
     case "traffic-retry": {
       const key = `${app.detail}:${app.trafficPeriod}`;
+      delete app.trafficErrors[key];
+      delete app.trafficData[key];
+      render();
+      break;
+    }
+    case "traffic-custom-load": {
+      const start = $("#traffic-custom-start")?.value || "";
+      const end = $("#traffic-custom-end")?.value || "";
+      if (!start || !end || start >= end) throw Error("请填写有效的开始和结束时间");
+      app.trafficCustomStart = start;
+      app.trafficCustomEnd = end;
+      const key = `${app.detail}:custom`;
       delete app.trafficErrors[key];
       delete app.trafficData[key];
       render();
@@ -1014,6 +1046,8 @@ async function action(el) {
       app.view = "monitor";
       app.trafficPeriod = "month";
       app.trafficScope = "total";
+      app.trafficCustomStart = "";
+      app.trafficCustomEnd = "";
       render();
       break;
     case "back":
@@ -1324,6 +1358,8 @@ document.addEventListener("input", (e) => {
       app.trafficDrafts[current.id] = cfg;
     }
   }
+  if (el.id === "traffic-custom-start") app.trafficCustomStart = el.value;
+  if (el.id === "traffic-custom-end") app.trafficCustomEnd = el.value;
   if (["server-query", "event-query"].includes(el.id)) {
     app.query = el.value;
     render();

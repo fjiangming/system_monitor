@@ -73,3 +73,89 @@ func TestQueueNoticeChannelsDeduplicates(t *testing.T) {
 		t.Fatalf("unexpected outbox rows: %d, %v", count, e)
 	}
 }
+
+func TestTrafficLedgerKeepsExactIntervalsAndGaps(t *testing.T) {
+	s := testStore(t)
+	id := testServer(t, s)
+	snap := Snapshot{
+		Network:         []NetworkInterface{{Name: "eth0", Ready: true, ReceiveBytesDelta: 100, TransmitBytesDelta: 40}},
+		NetworkCounters: true, NetworkIntervalStart: 100, NetworkIntervalEnd: 110, NetworkIntervalComplete: true,
+	}
+	if err := s.SaveSample(id, &snap); err != nil {
+		t.Fatal(err)
+	}
+	// Retrying the same poll must not double count the interval.
+	if err := s.SaveSample(id, &snap); err != nil {
+		t.Fatal(err)
+	}
+	usage, err := s.TrafficRange(id, 100, 110)
+	if err != nil || !usage.Exact || usage.ReceiveBytes != 100 || usage.TransmitBytes != 40 || usage.CoveredSeconds != 10 || usage.MissingSeconds != 0 {
+		t.Fatalf("unexpected exact usage: %+v, %v", usage, err)
+	}
+	var rows int
+	if err := s.DB.QueryRow(`SELECT count(*) FROM traffic_ledger WHERE server_id=?`, id).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("duplicate interval was stored: rows=%d err=%v", rows, err)
+	}
+	// An explicit incomplete interval is a gap, never an estimated delta.
+	snap.NetworkIntervalStart, snap.NetworkIntervalEnd = 110, 120
+	snap.NetworkIntervalComplete = false
+	if err := s.SaveSample(id, &snap); err != nil {
+		t.Fatal(err)
+	}
+	usage, err = s.TrafficRange(id, 100, 120)
+	if err != nil || usage.Exact || usage.ReceiveBytes != 100 || usage.TransmitBytes != 40 || usage.MissingSeconds != 10 || usage.UnknownIntervals != 1 {
+		t.Fatalf("unexpected partial usage: %+v, %v", usage, err)
+	}
+}
+
+func TestTrafficLedgerSurvivesMetricPruning(t *testing.T) {
+	s := testStore(t)
+	id := testServer(t, s)
+	snap := Snapshot{
+		Network:         []NetworkInterface{{Name: "eth0", Ready: true, ReceiveBytesDelta: 7, TransmitBytesDelta: 9}},
+		NetworkCounters: true, NetworkIntervalStart: unixNow() - 100, NetworkIntervalEnd: unixNow() - 90, NetworkIntervalComplete: true,
+	}
+	if err := s.SaveSample(id, &snap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`UPDATE history SET at=1 WHERE server_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	c, rev := s.Config()
+	c.Storage.MetricsDays = 1
+	c.Storage.TrafficDays = 400
+	if err := s.SaveConfig(c, rev, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Prune()
+	var ledger, history int
+	if err := s.DB.QueryRow(`SELECT count(*) FROM traffic_ledger WHERE server_id=?`, id).Scan(&ledger); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow(`SELECT count(*) FROM history WHERE server_id=?`, id).Scan(&history); err != nil {
+		t.Fatal(err)
+	}
+	if ledger != 1 || history != 0 {
+		t.Fatalf("metric pruning changed traffic ledger: ledger=%d history=%d", ledger, history)
+	}
+}
+
+func TestTrafficSinceBootUsesReportedUptime(t *testing.T) {
+	s := testStore(t)
+	id := testServer(t, s)
+	server, err := s.Server(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := unixNow()
+	server.SampleAt = at
+	server.Snapshot.At = at
+	server.Snapshot.Uptime = 3600
+	if _, err := s.DB.Exec(`UPDATE servers SET sample_at=?,snapshot=? WHERE id=?`, at, encode(server.Snapshot), id); err != nil {
+		t.Fatal(err)
+	}
+	usage, err := s.Traffic(id, "boot")
+	if err != nil || usage.Period != "boot" || usage.Label != "开机以来" || usage.BootAt != at-3600 || usage.Start != at-3600 {
+		t.Fatalf("unexpected since-boot usage: %+v, %v", usage, err)
+	}
+}

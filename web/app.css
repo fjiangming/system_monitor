@@ -287,6 +287,14 @@ main {
   background: var(--red-bg);
   color: var(--red);
 }
+.notice.warning {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+.notice.success {
+  background: var(--green-bg);
+  color: var(--green);
+}
 .notice:empty {
   display: none;
 }
@@ -458,6 +466,19 @@ main {
   display: grid;
   gap: 6px;
   min-width: 0;
+}
+.traffic-custom-range {
+  display: flex !important;
+  align-items: end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.traffic-custom-range label {
+  display: grid;
+  gap: 4px;
+}
+.traffic-custom-range button {
+  min-height: 38px;
 }
 .traffic-summary > div {
   border: 1px solid var(--line);
@@ -1082,6 +1103,13 @@ code {
   }
   .traffic-toolbar .segmented {
     width: 100%;
+  }
+  .traffic-toolbar .traffic-periods {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .traffic-toolbar .traffic-periods button {
+    min-width: 0;
   }
   .traffic-toolbar .segmented button {
     flex: 1;

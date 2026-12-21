@@ -235,6 +235,9 @@ func (s *Store) inspectTraffic(v Server, c Config, seen map[string]bool) {
 	}
 	threshold := uint64(traffic.ThresholdGB * 1e9)
 	detail := fmt.Sprintf("%s %.2f GB，提醒阈值 %.2f GB；月套餐上限 %.2f GB", trafficScopeLabel(traffic.Scope), float64(used)/1e9, traffic.ThresholdGB, traffic.QuotaGB)
+	if !usage.Exact {
+		detail += "；统计范围存在未覆盖区间，当前值仅为已知流量下限"
+	}
 	s.observeChannels(v, "traffic:monthly", "warning", "月流量超过提醒阈值", detail, used >= threshold, v.SampleAt, 1, 0, c, traffic.Channels)
 }
 

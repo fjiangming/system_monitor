@@ -544,3 +544,47 @@ it does not connect to or deploy any server.
 Verification: `go test ./...`, `node --check web/app.js`, and the complete
 Playwright browser suite passed. No deployment or production connection was
 performed.
+
+## 2026-12-21: Production rollout compatibility recovery
+
+After the approved update, the managed agent on the production host was at
+revision `553410c` while the monitoring hub image was still at `952e455`.
+The older hub strictly rejected the new byte-counter fields in the agent poll
+payload, returning HTTP 400; the agent therefore stayed running but the hub
+reported its samples as stale or offline. The GHCR `latest` image had not
+advanced because its publication workflow failed the browser gate.
+
+The hub image was built locally from the same `553410c` source, the monitoring
+container alone was recreated while preserving its external data volume, and
+the agent was verified to resume sampling with inbound/outbound byte deltas
+persisted. Future rollouts must publish and deploy the hub image first, verify
+its revision and health, and only then update managed agents. Do not manually
+replace an agent with a revision newer than the hub.
+
+## 2026-12-21: Precise time-range traffic ledger
+
+The user requested that traffic totals for any selected time range be based on
+the server's kernel counters rather than rate estimates or retained metric
+rows. This source change is not a deployment authorization.
+
+- `network.go`, `network_linux.go`, `collector_linux.go`, `model.go`: carry the
+  start/end of each counter interval and explicitly mark counter availability
+  and completeness. Resets, interface changes, missing probes and long gaps
+  become incomplete intervals instead of fabricated bytes.
+- `store.go`: add the durable `traffic_ledger` table with idempotent interval
+  keys, independent traffic retention (`storage.trafficDays`, default 400
+  days), exact range aggregation, coverage/missing metadata and a clearly
+  labeled compatibility estimate for databases written before the ledger.
+  Ordinary metric pruning no longer removes precise traffic intervals.
+- `api.go`: support `/api/traffic` custom `start`/`end` values (Unix seconds,
+  RFC3339 or service-timezone local date/time) in addition to month/7-day/
+  previous-month and since-boot ranges.
+- `monitor.go`, `web/app.js`, `web/app.css`: expose completeness warnings,
+  custom range controls and the independent traffic retention setting. Alerts
+  use known traffic as a lower bound and identify incomplete coverage.
+- `traffic_test.go`, `network_test.go`: cover idempotent exact intervals,
+  reset/gap coverage, metric-pruning independence and interface-set changes.
+- `README.md`: document custom ranges, counter-interval completeness, retention
+  and the explicit legacy-estimate limitation.
+
+Verification: `go test ./...`, `go vet ./...`, and `node --check web/app.js`.

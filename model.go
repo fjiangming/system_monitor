@@ -84,8 +84,12 @@ type NotificationConfig struct {
 	SMTPTo          string   `json:"smtpTo"`
 }
 type StorageConfig struct {
-	DataDirectory  string `json:"dataDirectory"`
-	MetricsDays    int    `json:"metricsDays"`
+	DataDirectory string `json:"dataDirectory"`
+	MetricsDays   int    `json:"metricsDays"`
+	// TrafficDays is retained separately from the short-lived metrics history.
+	// Traffic ledger rows are counter intervals and must survive metrics pruning
+	// so a requested range can be audited without reconstructing bytes from rates.
+	TrafficDays    int    `json:"trafficDays"`
 	EventsDays     int    `json:"eventsDays"`
 	AuditDays      int    `json:"auditDays"`
 	LogDays        int    `json:"logDays"`
@@ -238,37 +242,53 @@ type TrafficInterfaceUsage struct {
 	TransmitBytes uint64 `json:"transmitBytes"`
 }
 type TrafficUsage struct {
-	ServerID      string                  `json:"serverID"`
-	Period        string                  `json:"period"`
-	Label         string                  `json:"label"`
-	Note          string                  `json:"note"`
-	Start         int64                   `json:"start"`
-	End           int64                   `json:"end"`
-	ReceiveBytes  uint64                  `json:"receiveBytes"`
-	TransmitBytes uint64                  `json:"transmitBytes"`
-	TotalBytes    uint64                  `json:"totalBytes"`
-	Points        []TrafficPoint          `json:"points"`
-	Interfaces    []TrafficInterfaceUsage `json:"interfaces"`
-	Alert         TrafficAlertConfig      `json:"alert"`
+	ServerID         string                  `json:"serverID"`
+	Period           string                  `json:"period"`
+	Label            string                  `json:"label"`
+	Note             string                  `json:"note"`
+	Start            int64                   `json:"start"`
+	End              int64                   `json:"end"`
+	ReceiveBytes     uint64                  `json:"receiveBytes"`
+	TransmitBytes    uint64                  `json:"transmitBytes"`
+	TotalBytes       uint64                  `json:"totalBytes"`
+	Exact            bool                    `json:"exact"`
+	Estimated        bool                    `json:"estimated"`
+	CoverageStart    int64                   `json:"coverageStart"`
+	CoverageEnd      int64                   `json:"coverageEnd"`
+	BootAt           int64                   `json:"bootAt,omitempty"`
+	CoveredSeconds   int64                   `json:"coveredSeconds"`
+	MissingSeconds   int64                   `json:"missingSeconds"`
+	UnknownIntervals int                     `json:"unknownIntervals"`
+	Points           []TrafficPoint          `json:"points"`
+	Interfaces       []TrafficInterfaceUsage `json:"interfaces"`
+	Alert            TrafficAlertConfig      `json:"alert"`
 }
 type Snapshot struct {
-	Hostname     string             `json:"hostname"`
-	OS           string             `json:"os"`
-	Cores        int                `json:"cores"`
-	CPU          float64            `json:"cpu"`
-	MemoryTotal  uint64             `json:"memoryTotal"`
-	MemoryUsed   uint64             `json:"memoryUsed"`
-	Uptime       int64              `json:"uptime"`
-	Disks        []Disk             `json:"disks"`
-	Network      []NetworkInterface `json:"network"`
-	Containers   []Container        `json:"containers"`
-	Units        []Unit             `json:"units"`
-	Checks       []CheckResult      `json:"checks"`
-	Backup       BackupResult       `json:"backup"`
-	Errors       []string           `json:"errors"`
-	At           int64              `json:"at"`
-	AgentVersion string             `json:"agentVersion"`
-	Agent        *AgentInfo         `json:"agent,omitempty"`
+	Hostname    string             `json:"hostname"`
+	OS          string             `json:"os"`
+	Cores       int                `json:"cores"`
+	CPU         float64            `json:"cpu"`
+	MemoryTotal uint64             `json:"memoryTotal"`
+	MemoryUsed  uint64             `json:"memoryUsed"`
+	Uptime      int64              `json:"uptime"`
+	Disks       []Disk             `json:"disks"`
+	Network     []NetworkInterface `json:"network"`
+	// NetworkInterval* describe the counter interval ending at this sample.
+	// A complete interval is the raw kernel-counter delta between two valid
+	// observations; incomplete intervals are retained as explicit gaps and are
+	// never estimated from rates.
+	NetworkCounters         bool          `json:"networkCounters,omitempty"`
+	NetworkIntervalStart    int64         `json:"networkIntervalStart,omitempty"`
+	NetworkIntervalEnd      int64         `json:"networkIntervalEnd,omitempty"`
+	NetworkIntervalComplete bool          `json:"networkIntervalComplete,omitempty"`
+	Containers              []Container   `json:"containers"`
+	Units                   []Unit        `json:"units"`
+	Checks                  []CheckResult `json:"checks"`
+	Backup                  BackupResult  `json:"backup"`
+	Errors                  []string      `json:"errors"`
+	At                      int64         `json:"at"`
+	AgentVersion            string        `json:"agentVersion"`
+	Agent                   *AgentInfo    `json:"agent,omitempty"`
 }
 type Job struct {
 	ID            string `json:"id"`
@@ -319,7 +339,7 @@ func defaultConfig(root string) Config {
 		Access:        AccessConfig{12, 30, 5, 15, "", true, true, true, false, 30, 60, 60},
 		Alerts:        AlertConfig{30, 3, 20, 10, 85, 90, 300, 10, 3, 600, 30, 30},
 		Notifications: NotificationConfig{Channel: "feishu", Name: "值班通知", Recovery: true, Actions: true, GroupWindow: 30, Timeout: 10, Retries: 3, BarkServer: "https://api.day.app", SMTPPort: 465, SMTPTLS: "implicit"},
-		Storage:       StorageConfig{root, 7, 30, 90, 7, 200, 10, 512, 1, true, "04:30", 7},
+		Storage:       StorageConfig{root, 7, 400, 30, 90, 7, 200, 10, 512, 1, true, "04:30", 7},
 	}
 }
 func defaultServer() ServerConfig {
@@ -391,7 +411,7 @@ func (c Config) Validate() error {
 		{"CPU", c.Alerts.CPU, 1, 100}, {"内存", c.Alerts.Memory, 1, 100}, {"持续时间", c.Alerts.Sustained, 10, 1800}, {"inode", c.Alerts.Inode, 1, 99},
 		{"重启次数", c.Alerts.RestartCount, 1, 30}, {"统计窗口", c.Alerts.RestartWindow, 30, 3600}, {"重复提醒", c.Alerts.RepeatMinutes, 1, 1440}, {"维护时长", c.Alerts.MaintenanceMinutes, 1, 1440},
 		{"通知合并窗口", c.Notifications.GroupWindow, 0, 300}, {"发送超时", c.Notifications.Timeout, 1, 60}, {"通知重试", c.Notifications.Retries, 0, 10},
-		{"采样保留", c.Storage.MetricsDays, 1, 365}, {"事件保留", c.Storage.EventsDays, 1, 365}, {"审计保留", c.Storage.AuditDays, 1, 730}, {"日志保留", c.Storage.LogDays, 1, 90},
+		{"采样保留", c.Storage.MetricsDays, 1, 365}, {"精准流量保留", c.Storage.TrafficDays, 1, 730}, {"事件保留", c.Storage.EventsDays, 1, 365}, {"审计保留", c.Storage.AuditDays, 1, 730}, {"日志保留", c.Storage.LogDays, 1, 90},
 		{"日志总量", c.Storage.LogCap, 10, 2048}, {"单份日志", c.Storage.LogFileCap, 1, 100}, {"数据库上限", c.Storage.DatabaseCap, 32, 10240}, {"磁盘预留", c.Storage.MinFree, 1, 100}, {"数据备份份数", c.Storage.DataBackupKeep, 1, 30},
 	} {
 		if e := bounds(v.n, v.v, v.a, v.b); e != nil {

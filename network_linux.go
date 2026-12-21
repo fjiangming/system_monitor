@@ -11,6 +11,8 @@ import (
 )
 
 func (p *networkSampler) collect(c ServerConfig) ([]NetworkInterface, error) {
+	p.intervalStart, p.intervalEnd = 0, 0
+	p.countersPresent, p.intervalComplete = false, false
 	data, e := os.ReadFile("/proc/net/dev")
 	if e != nil {
 		p.previous = nil

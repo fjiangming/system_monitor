@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,6 +22,22 @@ type hubAPI struct {
 	apply     chan struct{}
 	slots     chan struct{}
 	artifacts *agentArtifacts
+}
+
+func parseTrafficQueryTime(value string, loc *time.Location) (int64, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, errors.New("时间不能为空")
+	}
+	if unix, err := strconv.ParseInt(value, 10, 64); err == nil {
+		return unix, nil
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04", "2006-01-02 15:04:05", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, value, loc); err == nil {
+			return t.Unix(), nil
+		}
+	}
+	return 0, errors.New("时间格式无效")
 }
 
 func newHubAPI(s *Store, apply chan struct{}) http.Handler {
@@ -225,14 +242,29 @@ func (h *hubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "/api/traffic" && r.Method == "GET" {
 		period := r.URL.Query().Get("range")
-		if period == "" {
-			period = "month"
+		startValue, endValue := r.URL.Query().Get("start"), r.URL.Query().Get("end")
+		var usage TrafficUsage
+		var e error
+		if startValue != "" || endValue != "" {
+			c, _ := h.s.Config()
+			loc := trafficLocation(c)
+			start, startErr := parseTrafficQueryTime(startValue, loc)
+			end, endErr := parseTrafficQueryTime(endValue, loc)
+			if startErr != nil || endErr != nil || start <= 0 || end <= start {
+				bad(errors.New("统计时间范围无效"))
+				return
+			}
+			usage, e = h.s.TrafficRange(r.URL.Query().Get("id"), start, end)
+		} else {
+			if period == "" {
+				period = "month"
+			}
+			usage, e = h.s.Traffic(r.URL.Query().Get("id"), period)
 		}
-		usage, e := h.s.Traffic(r.URL.Query().Get("id"), period)
 		if errors.Is(e, sql.ErrNoRows) {
 			fail(404, errors.New("服务器不存在"))
 		} else if e != nil {
-			if strings.Contains(e.Error(), "统计范围") {
+			if strings.Contains(e.Error(), "统计") || strings.Contains(e.Error(), "开机时间") {
 				fail(400, e)
 			} else {
 				fail(500, errors.New("网络流量记录读取失败"))

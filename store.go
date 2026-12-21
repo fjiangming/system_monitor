@@ -99,6 +99,8 @@ CREATE INDEX IF NOT EXISTS history_server ON history(server_id,at);
 CREATE TABLE IF NOT EXISTS resource_history(sample_id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,cores INTEGER NOT NULL,cpu_valid INTEGER NOT NULL,memory_valid INTEGER NOT NULL,memory_used INTEGER NOT NULL,memory_total INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS network_history(sample_id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,receive REAL NOT NULL,transmit REAL NOT NULL,packets REAL NOT NULL,receive_bytes INTEGER NOT NULL DEFAULT 0,transmit_bytes INTEGER NOT NULL DEFAULT 0,interface_bytes TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS network_learning(sample_id INTEGER PRIMARY KEY REFERENCES network_history(sample_id) ON DELETE CASCADE,interfaces TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS traffic_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT,server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,window_start INTEGER NOT NULL,window_end INTEGER NOT NULL,receive_bytes INTEGER NOT NULL DEFAULT 0,transmit_bytes INTEGER NOT NULL DEFAULT 0,interface_bytes TEXT NOT NULL DEFAULT '{}',complete INTEGER NOT NULL DEFAULT 0,UNIQUE(server_id,window_start,window_end));
+CREATE INDEX IF NOT EXISTS traffic_ledger_server_window ON traffic_ledger(server_id,window_start,window_end);
 CREATE TABLE IF NOT EXISTS network_status(server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS check_results(server_id TEXT NOT NULL,id TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(server_id,id));
 CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,message TEXT NOT NULL,revision INTEGER NOT NULL,due INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'pending',lease INTEGER NOT NULL DEFAULT 0);
@@ -490,6 +492,61 @@ func (s *Store) AgentAuthorized(id, token string) bool {
 	}
 	return hash != "" && constantEqual(hash, digest(token))
 }
+
+const maxSQLiteInteger = uint64(^uint64(0) >> 1)
+
+// saveTrafficLedger persists the raw counter interval independently from the
+// short-lived history row.  A retry of the same poll is idempotent by interval
+// identity, and an incomplete marker can later be upgraded if the same window
+// is received again with a valid pair of counter samples.
+func saveTrafficLedger(tx *sql.Tx, serverID string, snapshot *Snapshot) error {
+	if snapshot == nil || snapshot.NetworkIntervalStart <= 0 || snapshot.NetworkIntervalEnd <= snapshot.NetworkIntervalStart {
+		return nil
+	}
+	complete := snapshot.NetworkCounters && snapshot.NetworkIntervalComplete
+	var receive, transmit uint64
+	interfaceBytes := map[string][2]uint64{}
+	if complete {
+		total, ready := networkTotals(snapshot.Network)
+		if !ready || total.ReceiveBytesDelta > maxSQLiteInteger || total.TransmitBytesDelta > maxSQLiteInteger {
+			complete = false
+		} else {
+			receive, transmit = total.ReceiveBytesDelta, total.TransmitBytesDelta
+			for _, iface := range snapshot.Network {
+				if !iface.Ready || iface.ReceiveBytesDelta > maxSQLiteInteger || iface.TransmitBytesDelta > maxSQLiteInteger {
+					complete = false
+					break
+				}
+				interfaceBytes[iface.Name] = [2]uint64{iface.ReceiveBytesDelta, iface.TransmitBytesDelta}
+			}
+		}
+	}
+	if !complete {
+		receive, transmit = 0, 0
+		interfaceBytes = map[string][2]uint64{}
+	}
+	_, err := tx.Exec(`INSERT INTO traffic_ledger(server_id,window_start,window_end,receive_bytes,transmit_bytes,interface_bytes,complete) VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(server_id,window_start,window_end) DO UPDATE SET receive_bytes=excluded.receive_bytes,transmit_bytes=excluded.transmit_bytes,interface_bytes=excluded.interface_bytes,complete=excluded.complete
+		WHERE traffic_ledger.complete=0 AND excluded.complete=1`, serverID, snapshot.NetworkIntervalStart, snapshot.NetworkIntervalEnd, int64(receive), int64(transmit), encode(interfaceBytes), boolInt(complete))
+	return err
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func validateTrafficInterval(snapshot *Snapshot) error {
+	if snapshot == nil || (snapshot.NetworkIntervalStart == 0 && snapshot.NetworkIntervalEnd == 0) {
+		return nil
+	}
+	if snapshot.NetworkIntervalStart <= 0 || snapshot.NetworkIntervalEnd <= snapshot.NetworkIntervalStart {
+		return errors.New("invalid network counter interval")
+	}
+	return nil
+}
 func (s *Store) SaveSample(id string, snapshot *Snapshot) error {
 	if snapshot == nil {
 		_, e := s.DB.Exec(`UPDATE servers SET last_seen=? WHERE id=?`, unixNow(), id)
@@ -505,6 +562,9 @@ func (s *Store) SaveSample(id string, snapshot *Snapshot) error {
 	}
 	if !validNetworkSample(snapshot.Network) {
 		return errors.New("invalid network sample")
+	}
+	if e := validateTrafficInterval(snapshot); e != nil {
+		return e
 	}
 	if a := snapshot.Agent; a != nil && (len(a.Revision) > 128 || len(a.Reason) > 1024 || len(a.Arch) > 16 || len(a.SHA256) > 64 || a.Protocol < 0 || a.Protocol > 1000) {
 		return errors.New("invalid agent build information")
@@ -524,6 +584,9 @@ func (s *Store) SaveSample(id string, snapshot *Snapshot) error {
 	}
 	defer tx.Rollback()
 	if _, e = tx.Exec(`UPDATE servers SET last_seen=?,sample_at=?,snapshot=? WHERE id=?`, unixNow(), snapshot.At, encode(snapshot), id); e != nil {
+		return e
+	}
+	if e = saveTrafficLedger(tx, id, snapshot); e != nil {
 		return e
 	}
 	memory := 0.0
@@ -785,43 +848,226 @@ func (s *Store) History(id string) []map[string]any {
 	}
 	return out
 }
+func trafficLocation(c Config) *time.Location {
+	loc, e := time.LoadLocation(c.Service.Timezone)
+	if e != nil || loc == nil {
+		return time.UTC
+	}
+	return loc
+}
+
+func trafficPeriodWindow(period string, now time.Time) (time.Time, time.Time, string, string, error) {
+	if period == "" {
+		period = "month"
+	}
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+	end := now.Add(time.Second) // counter windows are represented as [start,end)
+	label, note := "当月", "自然月累计，按服务时区计算"
+	switch period {
+	case "7d":
+		start = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -6)
+		label, note = "近 7 天", "最近 7 个自然日，按服务时区计算"
+	case "prev":
+		end = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+		start = end.AddDate(0, -1, 0)
+		label, note = "上月", "上一个自然月，按服务时区计算"
+	case "month":
+	default:
+		return time.Time{}, time.Time{}, "", "", errors.New("统计范围仅支持 month、7d 或 prev")
+	}
+	return start, end, label, note, nil
+}
+
 func (s *Store) Traffic(id, period string) (TrafficUsage, error) {
 	server, err := s.Server(id)
 	if err != nil {
 		return TrafficUsage{}, err
 	}
+	c, _ := s.Config()
+	loc := trafficLocation(c)
 	if period == "" {
 		period = "month"
 	}
-	c, _ := s.Config()
-	loc, e := time.LoadLocation(c.Service.Timezone)
-	if e != nil || loc == nil {
-		loc = time.UTC
-	}
-	now := time.Now().In(loc)
-	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
-	end := now
-	label, note := "当月", "自然月累计，按服务时区计算"
-	switch period {
-	case "7d":
-		start = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, -6)
-		label, note = "近 7 天", "最近 7 个自然日，按服务时区计算"
-	case "prev":
-		end = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
-		start = end.AddDate(0, -1, 0)
-		label, note = "上月", "上一个自然月，按服务时区计算"
-	case "month":
-	default:
-		return TrafficUsage{}, errors.New("统计范围仅支持 month、7d 或 prev")
-	}
-	usage := TrafficUsage{ServerID: id, Period: period, Label: label, Note: note, Start: start.Unix(), End: end.Unix(), Points: []TrafficPoint{}, Interfaces: []TrafficInterfaceUsage{}, Alert: server.Config.Traffic}
-	upper := usage.End
-	if period != "prev" {
-		upper++
-	}
-	rows, e := s.DB.Query(`SELECT h.at,COALESCE(n.receive_bytes,0),COALESCE(n.transmit_bytes,0),COALESCE(n.interface_bytes,'{}') FROM history h JOIN network_history n ON n.sample_id=h.id WHERE h.server_id=? AND h.at>=? AND h.at<? ORDER BY h.at`, id, usage.Start, upper)
-	if e != nil {
+	if period == "boot" {
+		if server.SampleAt <= 0 || server.Snapshot.Uptime <= 0 || server.SampleAt <= server.Snapshot.Uptime {
+			return TrafficUsage{}, errors.New("服务器开机时间不可用，请等待探针完成有效采样")
+		}
+		bootAt := server.SampleAt - server.Snapshot.Uptime
+		end := time.Now().In(loc).Add(time.Second).Unix()
+		usage, e := s.trafficRange(server, period, bootAt, end, "开机以来", "自最近一次探针报告的服务器开机时间累计，按内核计数器区间统计", loc)
+		usage.BootAt = bootAt
 		return usage, e
+	}
+	start, end, label, note, err := trafficPeriodWindow(period, time.Now().In(loc))
+	if err != nil {
+		return TrafficUsage{}, err
+	}
+	return s.trafficRange(server, period, start.Unix(), end.Unix(), label, note, loc)
+}
+
+// TrafficRange returns exact counter-delta usage for the half-open Unix range
+// [start,end). Any boundary or reset gap is reported in the response instead
+// of being filled from rates or extrapolation.
+func (s *Store) TrafficRange(id string, start, end int64) (TrafficUsage, error) {
+	server, err := s.Server(id)
+	if err != nil {
+		return TrafficUsage{}, err
+	}
+	if start <= 0 || end <= start {
+		return TrafficUsage{}, errors.New("统计时间范围无效")
+	}
+	c, _ := s.Config()
+	loc := trafficLocation(c)
+	startTime, endTime := time.Unix(start, 0).In(loc), time.Unix(end, 0).In(loc)
+	label := startTime.Format("2006-01-02 15:04") + " 至 " + endTime.Format("2006-01-02 15:04")
+	note := "自定义时间范围（左闭右开），按服务时区计算"
+	return s.trafficRange(server, "custom", start, end, label, note, loc)
+}
+
+type trafficLedgerRow struct {
+	start, end        int64
+	receive, transmit int64
+	interfaceBytes    string
+	complete          int
+}
+
+func (s *Store) trafficRange(server Server, period string, start, end int64, label, note string, loc *time.Location) (TrafficUsage, error) {
+	usage := TrafficUsage{ServerID: server.ID, Period: period, Label: label, Note: note, Start: start, End: end, Points: []TrafficPoint{}, Interfaces: []TrafficInterfaceUsage{}, Alert: server.Config.Traffic}
+	if end <= start {
+		return usage, errors.New("统计时间范围无效")
+	}
+	rows, err := s.DB.Query(`SELECT window_start,window_end,receive_bytes,transmit_bytes,interface_bytes,complete FROM traffic_ledger WHERE server_id=? AND window_end>? AND window_start<? ORDER BY window_start,window_end`, server.ID, start, end)
+	if err != nil {
+		return usage, err
+	}
+	defer rows.Close()
+	points := map[string]*TrafficPoint{}
+	interfaces := map[string]*TrafficInterfaceUsage{}
+	position := start
+	var coverageStart, coverageEnd, covered, missing int64
+	unknown := 0
+	for rows.Next() {
+		var row trafficLedgerRow
+		if err = rows.Scan(&row.start, &row.end, &row.receive, &row.transmit, &row.interfaceBytes, &row.complete); err != nil {
+			return usage, err
+		}
+		a, b := row.start, row.end
+		if a < start {
+			a = start
+		}
+		if b > end {
+			b = end
+		}
+		if b <= a {
+			continue
+		}
+		if a > position {
+			missing += a - position
+			position = a
+		}
+		whole := row.start >= start && row.end <= end
+		if row.complete == 1 && whole && a >= position && row.receive >= 0 && row.transmit >= 0 {
+			rx, tx := uint64(row.receive), uint64(row.transmit)
+			usage.ReceiveBytes += rx
+			usage.TransmitBytes += tx
+			covered += b - a
+			if coverageStart == 0 || a < coverageStart {
+				coverageStart = a
+			}
+			if b > coverageEnd {
+				coverageEnd = b
+			}
+			if p := points[time.Unix(a, 0).In(loc).Format("2006-01-02")]; p != nil {
+				p.ReceiveBytes += rx
+				p.TransmitBytes += tx
+			} else {
+				key := time.Unix(a, 0).In(loc).Format("2006-01-02")
+				points[key] = &TrafficPoint{Date: key, ReceiveBytes: rx, TransmitBytes: tx}
+			}
+			var values map[string][2]uint64
+			if json.Unmarshal([]byte(row.interfaceBytes), &values) == nil {
+				for name, pair := range values {
+					v := interfaces[name]
+					if v == nil {
+						v = &TrafficInterfaceUsage{Name: name}
+						interfaces[name] = v
+					}
+					v.ReceiveBytes += pair[0]
+					v.TransmitBytes += pair[1]
+				}
+			}
+			position = b
+			continue
+		}
+		unknown++
+		if b > position {
+			missing += b - position
+			position = b
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return usage, err
+	}
+	if position < end {
+		missing += end - position
+	}
+	usage.CoverageStart, usage.CoverageEnd = coverageStart, coverageEnd
+	usage.CoveredSeconds, usage.MissingSeconds, usage.UnknownIntervals = covered, missing, unknown
+	usage.TotalBytes = usage.ReceiveBytes + usage.TransmitBytes
+	var anyLedger int
+	if err = s.DB.QueryRow(`SELECT count(*) FROM traffic_ledger WHERE server_id=?`, server.ID).Scan(&anyLedger); err != nil {
+		return usage, err
+	}
+	if anyLedger == 0 {
+		// Compatibility for databases written before the counter ledger existed.
+		// These rows have no interval boundaries and therefore remain explicitly
+		// estimated; they are never mixed into a newer exact ledger range.
+		legacy, e := s.legacyTraffic(server.ID, start, end, loc)
+		if e != nil {
+			return usage, e
+		}
+		if legacy.rows > 0 {
+			usage.ReceiveBytes, usage.TransmitBytes = uint64(legacy.receive), uint64(legacy.transmit)
+			usage.TotalBytes = usage.ReceiveBytes + usage.TransmitBytes
+			usage.Points, usage.Interfaces = legacy.points, legacy.interfaces
+			usage.Estimated = true
+			usage.UnknownIntervals = legacy.rows
+		}
+		usage.CoverageStart, usage.CoverageEnd = 0, 0
+		usage.CoveredSeconds = 0
+		usage.MissingSeconds = end - start
+	}
+	usage.Exact = usage.MissingSeconds == 0 && usage.UnknownIntervals == 0 && usage.CoveredSeconds == end-start
+	if usage.Estimated {
+		usage.Note += "；旧版本记录缺少计数器区间边界，仅作估算，不代表精准范围总量"
+	} else if usage.Exact {
+		usage.Note += "；范围内每个区间均由内核计数器差值覆盖，结果精确"
+	} else {
+		usage.Note += fmt.Sprintf("；仅汇总完整计数器区间，仍有 %d 秒未覆盖，当前数值不是完整范围总量", usage.MissingSeconds)
+	}
+	for _, p := range points {
+		usage.Points = append(usage.Points, *p)
+	}
+	for _, v := range interfaces {
+		usage.Interfaces = append(usage.Interfaces, *v)
+	}
+	sort.Slice(usage.Points, func(i, j int) bool { return usage.Points[i].Date < usage.Points[j].Date })
+	sort.Slice(usage.Interfaces, func(i, j int) bool { return usage.Interfaces[i].Name < usage.Interfaces[j].Name })
+	return usage, nil
+}
+
+type legacyTrafficUsage struct {
+	receive, transmit int64
+	rows              int
+	points            []TrafficPoint
+	interfaces        []TrafficInterfaceUsage
+}
+
+func (s *Store) legacyTraffic(id string, start, end int64, loc *time.Location) (legacyTrafficUsage, error) {
+	var out legacyTrafficUsage
+	rows, err := s.DB.Query(`SELECT h.at,COALESCE(n.receive_bytes,0),COALESCE(n.transmit_bytes,0),COALESCE(n.interface_bytes,'{}') FROM history h JOIN network_history n ON n.sample_id=h.id WHERE h.server_id=? AND h.at>=? AND h.at<? ORDER BY h.at`, id, start, end)
+	if err != nil {
+		return out, err
 	}
 	defer rows.Close()
 	points := map[string]*TrafficPoint{}
@@ -829,21 +1075,21 @@ func (s *Store) Traffic(id, period string) (TrafficUsage, error) {
 	for rows.Next() {
 		var at, receive, transmit int64
 		var raw string
-		if e = rows.Scan(&at, &receive, &transmit, &raw); e != nil {
-			return usage, e
+		if err = rows.Scan(&at, &receive, &transmit, &raw); err != nil {
+			return out, err
 		}
 		if receive < 0 || transmit < 0 {
 			continue
 		}
-		rx, tx := uint64(receive), uint64(transmit)
-		usage.ReceiveBytes += rx
-		usage.TransmitBytes += tx
-		if p := points[time.Unix(at, 0).In(loc).Format("2006-01-02")]; p != nil {
-			p.ReceiveBytes += rx
-			p.TransmitBytes += tx
+		out.rows++
+		out.receive += receive
+		out.transmit += transmit
+		key := time.Unix(at, 0).In(loc).Format("2006-01-02")
+		if p := points[key]; p != nil {
+			p.ReceiveBytes += uint64(receive)
+			p.TransmitBytes += uint64(transmit)
 		} else {
-			key := time.Unix(at, 0).In(loc).Format("2006-01-02")
-			points[key] = &TrafficPoint{Date: key, ReceiveBytes: rx, TransmitBytes: tx}
+			points[key] = &TrafficPoint{Date: key, ReceiveBytes: uint64(receive), TransmitBytes: uint64(transmit)}
 		}
 		var values map[string][2]uint64
 		if json.Unmarshal([]byte(raw), &values) == nil {
@@ -859,15 +1105,14 @@ func (s *Store) Traffic(id, period string) (TrafficUsage, error) {
 		}
 	}
 	for _, p := range points {
-		usage.Points = append(usage.Points, *p)
+		out.points = append(out.points, *p)
 	}
 	for _, v := range interfaces {
-		usage.Interfaces = append(usage.Interfaces, *v)
+		out.interfaces = append(out.interfaces, *v)
 	}
-	sort.Slice(usage.Points, func(i, j int) bool { return usage.Points[i].Date < usage.Points[j].Date })
-	sort.Slice(usage.Interfaces, func(i, j int) bool { return usage.Interfaces[i].Name < usage.Interfaces[j].Name })
-	usage.TotalBytes = usage.ReceiveBytes + usage.TransmitBytes
-	return usage, nil
+	sort.Slice(out.points, func(i, j int) bool { return out.points[i].Date < out.points[j].Date })
+	sort.Slice(out.interfaces, func(i, j int) bool { return out.interfaces[i].Name < out.interfaces[j].Name })
+	return out, rows.Err()
 }
 func (s *Store) ExpireJobs() {
 	s.expireAgentUpdates()
@@ -878,6 +1123,7 @@ func (s *Store) Prune() {
 	c, _ := s.Config()
 	now := unixNow()
 	_, _ = s.DB.Exec(`DELETE FROM history WHERE at<?`, now-int64(c.Storage.MetricsDays)*86400)
+	_, _ = s.DB.Exec(`DELETE FROM traffic_ledger WHERE window_end<?`, now-int64(c.Storage.TrafficDays)*86400)
 	_, _ = s.DB.Exec(`DELETE FROM events WHERE (kind='action' AND at<?) OR (kind<>'action' AND at<?)`, now-int64(c.Storage.AuditDays)*86400, now-int64(c.Storage.EventsDays)*86400)
 	_, _ = s.DB.Exec(`DELETE FROM jobs WHERE state NOT IN ('queued','leased') AND created<?`, now-int64(c.Storage.AuditDays)*86400)
 	_, _ = s.DB.Exec(`DELETE FROM agent_updates WHERE state NOT IN ('queued','downloading','restarting') AND created<?`, now-int64(c.Storage.AuditDays)*86400)
