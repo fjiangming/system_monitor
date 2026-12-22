@@ -51,7 +51,11 @@ export class StateGateway extends WorkerEntrypoint {
     }
     if (request.method === "PUT") {
       if (!request.body) return new Response("empty state bundle", { status: 400 });
-      const length = Number(request.headers.get("Content-Length") || 0);
+      const lengthHeader = request.headers.get("Content-Length");
+      const length = Number(lengthHeader);
+      if (!Number.isSafeInteger(length) || length <= 0) {
+        return new Response("state bundle length required", { status: 411 });
+      }
       if (length > 90 * 1024 * 1024) {
         return new Response("state bundle too large", { status: 413 });
       }

@@ -23,7 +23,8 @@ production deployment, agent enrollment, or server connection was performed.
   port 18080, a private R2 gateway scoped to that Durable Object, readiness and
   restart alarms, a six-hour inactivity timeout, and deployment/recovery
   instructions. The wrapper contains no Docker Socket or command execution
-  capability.
+  capability. The state gateway requires an explicit bounded Content-Length on
+  uploads so the documented R2 bundle limit also applies to malformed requests.
 - `auth.go`, `api.go`: preserve the public host and scheme through the Worker
   forwarding headers only when the peer is already a trusted proxy, so secure
   cookies and same-origin checks continue to work on a `workers.dev` or custom
