@@ -1,5 +1,42 @@
 # Maintenance Ledger
 
+## 2026-12-22: Cloudflare Container compatibility on `cf`
+
+The user requested a Cloudflare-compatible deployment on the dedicated `cf`
+branch. This is a source/configuration change only; no Cloudflare account,
+production deployment, agent enrollment, or server connection was performed.
+
+- `cloud_state.go`, `cloud_state_test.go`, `main.go`: add an opt-in state bridge
+  for ephemeral Container disks. A fresh hub restores a bounded, validated gzip
+  bundle containing `monitor.db` and the paired `identity.key`; the running hub
+  periodically uploads a SQLite `VACUUM INTO` snapshot and flushes once during
+  graceful shutdown. The bridge is disabled unless
+  `SYSTEM_MONITOR_CLOUD_STATE` is present, keeps normal self-hosted behavior
+  unchanged, refuses to overwrite local state, rejects unsafe archive members,
+  limits bundles to 90 MiB by default, and fixes the Cloudflare listener,
+  reverse-proxy mode, and data directory so a fresh instance restores the same
+  state.
+- `Dockerfile`: accept the Cloudflare state endpoint as a build-time image
+  variable, without changing ordinary images when it is empty.
+- `cloudflare/src/index.js`, `cloudflare/wrangler.toml`, `cloudflare/package.json`,
+  `cloudflare/README.md`: add a singleton Durable Object Container wrapper on
+  port 18080, a private R2 gateway scoped to that Durable Object, readiness and
+  restart alarms, a six-hour inactivity timeout, and deployment/recovery
+  instructions. The wrapper contains no Docker Socket or command execution
+  capability.
+- `auth.go`, `api.go`: preserve the public host and scheme through the Worker
+  forwarding headers only when the peer is already a trusted proxy, so secure
+  cookies and same-origin checks continue to work on a `workers.dev` or custom
+  domain without accepting client-supplied forwarding headers.
+- `package.json`, `README.md`: include the Worker syntax check and document the
+  Cloudflare deployment limitations, R2 recovery behavior, 90 MiB bound, and
+  agent-first rollout order.
+
+Verification for this change: `go test ./...`, `node --check cloudflare/src/index.js`,
+`node --check web/app.js`, and `git diff --check` pass locally. Actual
+`wrangler deploy` remains an operator action requiring a Cloudflare account and
+Docker; it was not run here.
+
 ## 2026-11-21: Initial independent system monitor
 
 Authorized scope: implement the approved responsive monitoring interface, manage

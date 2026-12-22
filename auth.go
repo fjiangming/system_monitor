@@ -269,6 +269,22 @@ func secureRequest(r *http.Request, c Config) bool {
 	return r.TLS != nil || (trustedProxy(ip, c.Service.TrustedProxies) && r.Header.Get("X-Forwarded-Proto") == "https")
 }
 
+// requestHost preserves the public host through a trusted reverse proxy. The
+// Cloudflare Container port uses an internal hostname, so the Worker supplies
+// X-Forwarded-Host just as the existing Nginx deployment does. Never trust it
+// from an untrusted peer or accept a comma-separated forwarding chain here.
+func requestHost(r *http.Request, c Config) string {
+	host := r.Host
+	if !trustedProxy(requestPeer(r), c.Service.TrustedProxies) {
+		return host
+	}
+	forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if forwarded == "" || strings.ContainsAny(forwarded, ",\r\n\t ") {
+		return host
+	}
+	return forwarded
+}
+
 func requestPeer(r *http.Request) string {
 	ip, _, e := net.SplitHostPort(r.RemoteAddr)
 	if e != nil {
@@ -286,7 +302,7 @@ func sameOrigin(r *http.Request, c Config) bool {
 	if secureRequest(r, c) {
 		scheme = "https"
 	}
-	return origin == scheme+"://"+r.Host
+	return origin == scheme+"://"+requestHost(r, c)
 }
 func (s *Store) RecoverAccess() (string, string, error) {
 	password := randomToken()

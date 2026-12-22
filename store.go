@@ -290,6 +290,9 @@ func (s *Store) SaveConfig(c Config, rev int64, secrets map[string]string, clear
 	if e := c.Validate(); e != nil {
 		return e
 	}
+	if e := validateCloudRuntime(c, s.Root); e != nil {
+		return e
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, current := s.Config()

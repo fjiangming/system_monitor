@@ -157,6 +157,23 @@ func TestAutomaticProxyTrustSurvivesDockerGatewayChanges(t *testing.T) {
 	}
 }
 
+func TestForwardedHostIsUsedOnlyForTrustedProxy(t *testing.T) {
+	c := defaultConfig(t.TempDir())
+	c.Service.TrustedProxies = automaticProxyTrust
+	r := httptest.NewRequest("POST", "http://container/api/login", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("Origin", "https://monitor.example.com")
+	r.Header.Set("X-Forwarded-Host", "monitor.example.com")
+	r.Header.Set("X-Forwarded-Proto", "https")
+	if requestHost(r, c) != "monitor.example.com" || !sameOrigin(r, c) {
+		t.Fatal("trusted forwarded host was not accepted")
+	}
+	r.RemoteAddr = "203.0.113.12:1234"
+	if requestHost(r, c) != "container" || sameOrigin(r, c) {
+		t.Fatal("untrusted forwarded host was accepted")
+	}
+}
+
 func TestHTTPSProxySetupRequiresCodeAndPreservesOriginChecks(t *testing.T) {
 	s := testStore(t)
 	h := newHubAPI(s, make(chan struct{}, 1))

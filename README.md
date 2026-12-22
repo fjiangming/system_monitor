@@ -174,6 +174,18 @@ docker rm -v "$monitor_export"
 旧探针需要按部署文档手动安装一次新版托管服务，之后可从面板更新。
 首次接入、更新、固定版本和回退的完整命令见[部署文档](deploy/README.md)。
 
+## Cloudflare 部署（`cf` 分支）
+
+`cf` 分支提供 Cloudflare Containers 入口：现有 Go 面板运行在一个
+Cloudflare Container 中，由 Durable Object 固定路由；Linux 探针仍运行在各被监控主机，
+通过 Worker URL 主动连接。面板容器不挂载 Docker Socket，也不提供远程 Shell。
+
+Cloudflare Container 的本地磁盘不是持久卷。该入口会在启动时从私有 R2 恢复经完整性检查的
+`monitor.db` 和 `identity.key` 压缩包，并每 60 秒及优雅停止时回写 R2。平台强制终止时仍可能
+丢失最近一次同步后的数据，因此 R2 不能替代异地备份；状态包上限为 90 MiB。部署文件和完整
+命令位于 [`cloudflare/README.md`](cloudflare/README.md)，需 Workers Paid、Containers 和
+一个名为 `system-monitor-state` 的 R2 bucket。先部署面板再更新探针，避免协议版本倒置。
+
 ## 开发与验证
 
 ```sh

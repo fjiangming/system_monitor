@@ -1,0 +1,29 @@
+name = "system-monitor-cloudflare"
+main = "src/index.js"
+compatibility_date = "2026-12-22"
+compatibility_flags = ["nodejs_compat", "enable_ctx_exports"]
+workers_dev = true
+
+[observability.logs]
+enabled = true
+
+[durable_objects]
+bindings = [{ name = "MONITOR", class_name = "MonitorContainer" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MonitorContainer"]
+
+[[r2_buckets]]
+binding = "STATE_BUCKET"
+bucket_name = "system-monitor-state"
+
+[[containers]]
+class_name = "MonitorContainer"
+image = "../Dockerfile"
+image_build_context = ".."
+instance_type = "basic"
+max_instances = 1
+
+[containers.image_vars]
+CLOUDFLARE_STATE_URL = "http://monitor-state/state"

@@ -75,7 +75,7 @@ func (h *hubAPI) authenticate(w http.ResponseWriter, r *http.Request, c Config) 
 		if secureRequest(r, c) {
 			scheme = "https"
 		}
-		if b.Proxy.PublicURL != scheme+"://"+r.Host {
+		if b.Proxy.PublicURL != scheme+"://"+requestHost(r, c) {
 			fail(400, errors.New("对外访问地址需与当前访问地址一致，且不含路径"))
 			return
 		}

@@ -57,7 +57,10 @@ func entry() error {
 		}
 	}
 	flags := flag.NewFlagSet(mode, flag.ContinueOnError)
-	defaultDir := "data"
+	defaultDir := os.Getenv("SYSTEM_MONITOR_DATA_DIR")
+	if defaultDir == "" {
+		defaultDir = "data"
+	}
 	if mode == "agent" {
 		defaultDir = "agent-data"
 	}
@@ -79,6 +82,11 @@ func entry() error {
 	abs, e := filepath.Abs(*root)
 	if e != nil {
 		return e
+	}
+	if mode == "serve" {
+		if e = restoreCloudState(abs); e != nil {
+			return e
+		}
 	}
 	if mode == "agent" && sub == "supervise" {
 		return superviseAgent(ctx, abs)
@@ -176,6 +184,11 @@ func serveHub(ctx context.Context, s *Store) error {
 	defer func() { s.Close() }()
 	active := defaultConfig(s.Root).Service
 	_ = json.Unmarshal([]byte(s.meta("activeService")), &active)
+	config, _ := s.Config()
+	config.Service = active
+	if e := validateCloudRuntime(config, s.Root); e != nil {
+		return e
+	}
 	tlsConfig, e := activeServiceTLS(s, active)
 	if e != nil {
 		return e
@@ -203,6 +216,8 @@ func serveHub(ctx context.Context, s *Store) error {
 			wg.Add(1)
 			go func(f func(context.Context, *Store)) { defer wg.Done(); f(workers, s) }(fn)
 		}
+		wg.Add(1)
+		go func() { defer wg.Done(); cloudStateLoop(workers, s) }()
 		writer := &runtimeLog{s: s}
 		log.SetOutput(io.MultiWriter(os.Stderr, writer))
 		log.Printf("system-monitor %s listening on %s", version, rawListener.Addr())
