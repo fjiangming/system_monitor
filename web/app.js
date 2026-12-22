@@ -375,7 +375,7 @@ function render() {
 }
 function renderAuth() {
   const proxyFields = app.setup
-    ? `<details class="auth-proxy" ${app.proxyNeedsTrust ? "open" : ""}><summary>反向代理设置</summary><label><span>对外访问地址</span><input name="publicURL" type="url" value="${esc(location.origin)}" autocomplete="url"></label><label><span>受信任代理 IP / CIDR</span><textarea name="trustedProxies" rows="2" placeholder="${esc(app.proxyPeer)}">${esc(app.proxyNeedsTrust ? app.proxyPeer : "")}</textarea></label></details>`
+    ? `<details class="auth-proxy" ${app.proxyNeedsTrust ? "open" : ""}><summary>反向代理设置</summary><label><span>对外访问地址</span><input name="publicURL" type="url" value="${esc(location.origin)}" autocomplete="url"></label><label><span>受信任代理 IP / CIDR（可填 auto）</span><textarea name="trustedProxies" rows="2" placeholder="${esc(app.proxyPeer)}">${esc(app.proxyNeedsTrust ? "auto" : "")}</textarea><small>auto 会信任当前专用代理网络，迁移 Docker 主机后无需改网关地址。</small></label></details>`
     : "";
   $("#app").innerHTML =
     `<main class="auth"><div class="brand"><span class="logo">${icon("activity")}</span>${esc(app.siteName || "轻巡")}</div><h1>${app.setup ? "创建管理员" : "登录监控台"}</h1><p class="sub">${app.setup ? "首次初始化" : "系统运行与容器状态"}</p><div id="notice" class="notice ${app.noticeError ? "error" : ""}" role="status" aria-live="polite">${esc(app.notice)}</div><form id="auth-form">${app.setup ? '<label><span>初始化码</span><input name="code" type="password" required autocomplete="off"></label>' : ""}<label><span>用户名</span><input name="username" required minlength="3" maxlength="64" autocomplete="username"></label><label><span>密码${app.setup ? " · 至少 12 字节" : ""}</span><input name="password" type="password" required ${app.setup ? 'minlength="12"' : ""} maxlength="256" autocomplete="${app.setup ? "new-password" : "current-password"}"></label>${proxyFields}<button class="primary" type="submit">${icon(app.setup ? "shield-check" : "log-in")}${app.setup ? "完成初始化" : "登录"}</button></form></main>`;
@@ -628,7 +628,7 @@ const schemas = {
         ["builtin", "内置 HTTPS"],
       ],
     ],
-    ["service.trustedProxies", "受信任代理 IP / CIDR", "textarea"],
+    ["service.trustedProxies", "受信任代理 IP / CIDR（可填 auto）", "textarea"],
     ["service.requestTimeout", "HTTP 请求超时（秒）", "number", 5, 300],
     ["service.maxOps", "同时执行操作上限", "number", 1, 10],
     ["service.publicStatus", "开放匿名汇总状态接口", "check"],

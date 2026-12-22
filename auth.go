@@ -11,6 +11,8 @@ import (
 	"strings"
 )
 
+const automaticProxyTrust = "auto"
+
 func passwordHash(password string) (string, error) {
 	if len(password) < 12 || len(password) > 256 {
 		return "", errors.New("密码需为 12–256 字节")
@@ -198,12 +200,56 @@ func withinNetworks(ip string, list string) bool {
 	}
 	return false
 }
+
+// automaticProxyPeer keeps proxy trust portable across Docker hosts. The
+// monitor is attached to a dedicated proxy network, so a peer on one of the
+// monitor container's local private subnets is the reverse proxy rather than a
+// public browser. Loopback is included for host Nginx and direct local tests.
+func automaticProxyPeer(ip string) bool {
+	p := net.ParseIP(ip)
+	if p == nil || (!p.IsPrivate() && !p.IsLoopback() && !p.IsLinkLocalUnicast()) {
+		return false
+	}
+	if p.IsLoopback() {
+		return true
+	}
+	interfaces, e := net.Interfaces()
+	if e != nil {
+		return false
+	}
+	for _, iface := range interfaces {
+		addrs, e := iface.Addrs()
+		if e != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			_, network, e := net.ParseCIDR(addr.String())
+			if e == nil && network.Contains(p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func trustedProxy(ip, list string) bool {
+	if withinNetworks(ip, list) {
+		return true
+	}
+	for _, value := range lines(list) {
+		if strings.EqualFold(value, automaticProxyTrust) && automaticProxyPeer(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func remoteIP(r *http.Request, c Config) string {
 	ip, _, e := net.SplitHostPort(r.RemoteAddr)
 	if e != nil {
 		ip = r.RemoteAddr
 	}
-	if withinNetworks(ip, c.Service.TrustedProxies) {
+	if trustedProxy(ip, c.Service.TrustedProxies) {
 		parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
 		for i := len(parts) - 1; i >= 0; i-- {
 			p := strings.TrimSpace(parts[i])
@@ -220,7 +266,7 @@ func remoteIP(r *http.Request, c Config) string {
 }
 func secureRequest(r *http.Request, c Config) bool {
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return r.TLS != nil || (withinNetworks(ip, c.Service.TrustedProxies) && r.Header.Get("X-Forwarded-Proto") == "https")
+	return r.TLS != nil || (trustedProxy(ip, c.Service.TrustedProxies) && r.Header.Get("X-Forwarded-Proto") == "https")
 }
 
 func requestPeer(r *http.Request) string {

@@ -370,6 +370,17 @@ func validateNetworks(s string) error {
 	}
 	return nil
 }
+func validateTrustedProxies(s string) error {
+	for _, line := range lines(s) {
+		if strings.EqualFold(line, automaticProxyTrust) {
+			continue
+		}
+		if e := validateNetworks(line); e != nil {
+			return e
+		}
+	}
+	return nil
+}
 func lines(s string) []string {
 	var out []string
 	for _, v := range strings.Split(s, "\n") {
@@ -395,7 +406,7 @@ func (c Config) Validate() error {
 	if c.Service.TLSMode != "proxy" && c.Service.TLSMode != "builtin" {
 		return fmt.Errorf("HTTPS 模式无效")
 	}
-	if e := validateNetworks(c.Service.TrustedProxies); e != nil {
+	if e := validateTrustedProxies(c.Service.TrustedProxies); e != nil {
 		return e
 	}
 	if e := validateNetworks(c.Access.AllowIPs); e != nil {

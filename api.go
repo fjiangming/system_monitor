@@ -67,7 +67,7 @@ func (h *hubAPI) authenticate(w http.ResponseWriter, r *http.Request, c Config) 
 			fail(400, e)
 			return
 		}
-		if !withinNetworks(requestPeer(r), c.Service.TrustedProxies) {
+		if !trustedProxy(requestPeer(r), c.Service.TrustedProxies) {
 			fail(400, errors.New("受信任代理范围必须包含当前代理 IP"))
 			return
 		}

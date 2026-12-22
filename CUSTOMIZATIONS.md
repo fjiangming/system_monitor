@@ -603,3 +603,23 @@ Verification: `go test ./...`, `go vet ./...`, and `node --check web/app.js`.
 `web/app.js` now switches traffic values at 1024 GB from the existing decimal
 GB display to TB (1024 GB = 1 TB), keeping large since-boot totals readable
 while preserving the underlying byte values.
+
+## 2026-12-22: Migration-safe reverse-proxy trust
+
+The monitor's persistent service settings previously stored the Docker bridge
+gateway as a literal trusted proxy (the old host had `172.21.0.1`, while the
+new host used `172.22.0.1`). The browser could load the page, but HTTPS writes
+through Nginx were interpreted as HTTP and failed same-origin validation.
+
+`auth.go` now accepts the explicit `auto` trusted-proxy token. It trusts only
+loopback or a private/link-local peer on one of the monitor container's local
+interface networks; public peers are never accepted. This keeps the setting
+portable when a dedicated Docker proxy network or its gateway changes during a
+migration. The deployment guide requires that the proxy network contain only
+the monitor and reverse proxy. Existing deployments should set the service's
+trusted proxies to `auto` once, then preserve that value with the data volume.
+
+The current monitor deployment was rebuilt from this source as local image
+`system-monitor:migration-auto-trust`; its persistent service setting is now
+`trustedProxies=auto`. A future migration must carry this image (or deploy a
+published image containing this change) before reusing the data volume.

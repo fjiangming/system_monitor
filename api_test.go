@@ -135,6 +135,28 @@ func TestProxyTrustAndLoginLockout(t *testing.T) {
 	}
 }
 
+func TestAutomaticProxyTrustSurvivesDockerGatewayChanges(t *testing.T) {
+	c := defaultConfig(t.TempDir())
+	c.Service.TrustedProxies = automaticProxyTrust
+	if e := c.Validate(); e != nil {
+		t.Fatal(e)
+	}
+	if c.Access.AllowIPs = automaticProxyTrust; c.Validate() == nil {
+		t.Fatal("automatic proxy token accepted as an access allow-list")
+	}
+	c.Access.AllowIPs = ""
+	r := httptest.NewRequest("POST", "https://monitor.example.com/api/server/save", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("Origin", "https://monitor.example.com")
+	r.Header.Set("X-Forwarded-Proto", "https")
+	if !trustedProxy(requestPeer(r), c.Service.TrustedProxies) || !secureRequest(r, c) || !sameOrigin(r, c) {
+		t.Fatal("automatic proxy trust did not recognize a local reverse proxy")
+	}
+	if trustedProxy("203.0.113.12", automaticProxyTrust) {
+		t.Fatal("automatic proxy trust accepted a public peer")
+	}
+}
+
 func TestHTTPSProxySetupRequiresCodeAndPreservesOriginChecks(t *testing.T) {
 	s := testStore(t)
 	h := newHubAPI(s, make(chan struct{}, 1))
