@@ -32,7 +32,8 @@ production deployment, agent enrollment, or server connection was performed.
   rollback flow, and an explicit persistence/data-loss analysis. It is now
   written in Chinese and includes a detailed attack-surface/risk analysis,
   including account, Worker, R2, credential, probe-host, egress, and usage-cost
-  risks.
+  risks, including the requirement to account for probe API bypass/service
+  tokens when putting Cloudflare Access in front of the Worker.
 - `auth.go`, `api.go`: preserve the public host and scheme through the Worker
   forwarding headers only when the peer is already a trusted proxy, so secure
   cookies and same-origin checks continue to work on a `workers.dev` or custom

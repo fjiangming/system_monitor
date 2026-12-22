@@ -230,7 +230,8 @@ npx wrangler deploy
 或 Docker 控制权；Cloudflare 的边缘网络还会隐藏源站 IP。但 Worker 仍是公开的
 管理面板，账号、应用漏洞、Cloudflare 凭据和探针主机是主要攻击面。建议至少：
 
-- 使用强管理员密码和 MFA/Cloudflare Access。
+- 使用强管理员密码和 MFA/Cloudflare Access；如果 Access 放在 Worker 前面，必须
+  同时为探针 API 配置 service token 或明确的绕过规则，否则会阻断探针主动连接。
 - R2 保持私有，token 使用最小权限。
 - 面板和探针按“先面板、后探针”顺序更新。
 - 定期导出手动备份并验证恢复。
