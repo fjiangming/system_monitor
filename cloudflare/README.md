@@ -1,40 +1,44 @@
-# Cloudflare deployment
+# Cloudflare 部署说明
 
-This directory deploys the existing Go hub as a Cloudflare Container managed by
-a single Durable Object using the `durable_object` scheduling policy. Linux
-agents continue to run on the monitored hosts and connect to the Worker URL over
-HTTPS. The hub container never receives a Docker Socket and never executes host
-commands.
+本目录把现有 Go 监控面板部署为 Cloudflare Container，由一个 Durable Object
+作为单例入口管理。Linux 探针仍然运行在被监控主机上，通过 Worker HTTPS 地址
+主动连接面板。面板容器不挂载 Docker Socket，也不接受远程 Shell 或任意命令。
 
-The container image has an opt-in state bridge. On a fresh Container instance,
-the hub restores `monitor.db` and `identity.key` from the private R2 object; it
-uploads a verified gzip bundle every 60 seconds and once during graceful stop.
-The bridge is bounded to 90 MiB, so reduce retention before deployment if the
-database is larger. A forced platform termination can still lose changes made
-since the last upload. This is a compatibility deployment, not a replacement
-for an external backup.
+## 先看结论
 
-## Prerequisites
+- 可以不再准备一台长期运行的面板服务器。
+- Cloudflare Container 不是永久虚拟机，本地文件系统可能被回收或替换。
+- `monitor.db` 和 `identity.key` 会每 60 秒打包上传到私有 R2，并在新实例启动
+  时自动恢复。
+- 非优雅强制终止最多可能丢失最近约 60 秒的写入；R2 失败时不会自动变成永久
+  存储，所以仍需要额外备份。
+- 压缩后的状态包上限为 90 MiB。数据库接近上限时，必须先降低数据保留期。
 
-- Cloudflare Workers Paid with Containers enabled.
-- A Cloudflare account with permission to deploy Workers and create R2 buckets.
-- Git, Node.js/npm, and a running Docker daemon on the machine that performs the
-  first deploy. Docker is only used to build the image; the deployed container
-  has no Docker Socket.
-- A created R2 bucket named `system-monitor-state`:
+## 前置条件
 
-  ```sh
-  npx wrangler r2 bucket create system-monitor-state
-  ```
+需要准备：
 
-## Quick deploy
+1. Cloudflare Workers Paid，并且账号已开通 Containers。
+2. 有权限部署 Worker、创建 R2 bucket。
+3. Git、Node.js/npm，以及运行中的 Docker daemon。Docker 只用于首次构建镜像，
+   部署后的容器不会获得 Docker Socket。
+4. 一个没有公开访问权限的 R2 bucket，名称必须是
+   `system-monitor-state`。
 
-For a new account, this is the shortest supported path. Run it from a clean
-checkout of the `cf` branch:
+如果还没有 bucket，部署时执行：
+
+```sh
+npx wrangler r2 bucket create system-monitor-state
+```
+
+## 快速部署
+
+这是最短的完整路径。在有 Docker 的机器上执行：
 
 ```sh
 git clone --branch cf https://github.com/fjiangming/system_monitor.git
 cd system_monitor/cloudflare
+
 npm install -D wrangler
 npx wrangler login
 npx wrangler r2 bucket create system-monitor-state
@@ -42,111 +46,134 @@ npm run check
 npx wrangler deploy
 ```
 
-If the bucket already exists, the bucket-create command can be skipped. The
-first deploy may take several minutes because Wrangler builds and uploads the
-Go image. The deploy output prints the `workers.dev` URL.
+如果 bucket 已存在，跳过创建 bucket 的命令即可。首次部署会构建并上传 Go
+镜像，可能需要几分钟；完成后命令输出会给出 `workers.dev` 地址。
 
-## Step-by-step deployment
+没有 Docker 时不能完成首次 Container 部署。可以把同样的步骤放到一台有 Docker
+的 CI runner 或管理机上，但当前仓库没有配置自动部署所需的 Cloudflare token，
+因此不存在无需账号授权的一键部署。
 
-### 1. Prepare the account and checkout
+## 详细部署步骤
 
-Enable Workers Paid/Containers in the Cloudflare dashboard, then clone this
-branch. Keep the repository checkout on the machine with Docker for every image
-build. Do not create a public R2 bucket or expose a container port.
+### 1. 准备 Cloudflare 账号和源码
 
-### 2. Install Wrangler and authenticate
+在 Cloudflare Dashboard 中确认 Workers Paid/Containers 可用，然后检出 `cf`
+分支：
+
+```sh
+git clone --branch cf https://github.com/fjiangming/system_monitor.git
+cd system_monitor/cloudflare
+```
+
+不要把 R2 bucket 设为公开，也不要把 Container 的 18080 端口映射到公网。
+
+### 2. 安装 Wrangler 并登录
 
 ```sh
 npm install -D wrangler
 npx wrangler login
 ```
 
-The browser login must grant the account used for this project. Verify the
-local configuration before deploying:
+登录浏览器中选择正确的 Cloudflare 账号。部署前先做语法和配置检查：
 
 ```sh
 npm run check
 npx wrangler deploy --dry-run --containers-rollout=none
 ```
 
-### 3. Create the private state bucket
+`--containers-rollout=none` 只用于无 Docker 的配置预检查，不会部署容器；正式
+部署不要带这个参数。
+
+### 3. 创建私有 R2 bucket
 
 ```sh
 npx wrangler r2 bucket create system-monitor-state
 ```
 
-The binding in `wrangler.toml` is private. Do not enable public access for this
-bucket and do not change the `STATE_BUCKET` binding or bucket name after data
-has been written without first exporting a backup.
+`wrangler.toml` 中的 `STATE_BUCKET` 绑定已经指向该 bucket。不要修改 bucket 名称、
+绑定名或启用公开访问；已有数据需要先备份再迁移。
 
-### 4. Build and deploy the hub
+### 4. 构建并部署面板
+
+确认 Docker daemon 正在运行，然后执行：
 
 ```sh
 npx wrangler deploy
 ```
 
-The deployment creates one singleton Durable Object and one Container
-application. The Worker does not expose an origin port; all traffic goes to the
-Worker URL over HTTPS. Keep the command output and deployment version for
-rollback notes.
+这会创建一个单例 Durable Object 和一个 Container 应用。Worker 只暴露 HTTPS
+入口，不暴露源站端口。请记录部署版本，便于回滚。
 
-### 5. Complete first-time setup
+### 5. 完成首次初始化
 
-Open the printed `https://<name>.<account>.workers.dev` URL. The first
-container startup prints a one-time initialization code to the Container
-logs. Copy that code from the Worker/Container logs in the Cloudflare dashboard
-and enter it on the setup page.
+1. 打开部署输出的 `https://<name>.<account>.workers.dev`。
+2. 首次容器启动时会在 Cloudflare Worker/Container 日志打印一次性初始化码，
+   从 Dashboard 日志中复制该码。
+3. 在网页中创建管理员账号，密码至少 12 字节。
+4. 展开“反向代理设置”。
+5. “对外访问地址”填写完整的 Worker URL，必须包含 `https://`，不要附加路径。
+6. “受信任代理 IP/CIDR”填写 `auto`。
+7. 保持监听地址 `0.0.0.0:18080`、TLS 模式“反向代理”、默认数据目录不变。
 
-During setup:
+启用 Cloudflare 状态桥后，程序会拒绝修改上述固定值。保存后重新打开页面，
+确认登录成功，并访问：
 
-1. Create an administrator with a password of at least 12 bytes.
-2. Expand the reverse-proxy settings.
-3. Set **Public URL** to the exact Worker URL, including `https://` and no
-   trailing path.
-4. Set **Trusted proxy** to `auto`.
-5. Leave the listener at `0.0.0.0:18080`, TLS mode at reverse-proxy, and the
-   data directory at its default. These values are fixed while the R2 bridge is
-   enabled.
+```sh
+curl -i https://<你的-worker地址>/healthz
+```
 
-After saving, reload the page and confirm that login, cookie security, and
-`https://<worker-url>/healthz` return successfully.
+应返回 HTTP 200 和 `{"status":"ok"}`。
 
-### 6. Enroll monitored hosts
+### 6. 接入被监控主机
 
-In the hub, create a server under the server/probe settings and generate its
-one-time Linux enrollment command. Run that command on the monitored Linux host
-and start the probe service. Deploy and verify the hub before changing any
-agents; this prevents a newer probe from sending data to an older hub.
+在面板的“服务器与探针”中创建服务器并生成一次性 Linux 接入命令，然后在被
+监控主机执行并启动探针服务。顺序必须是：
 
-### 7. Optional custom domain
+1. 先部署并验证面板。
+2. 再升级或重新接入探针。
 
-After the `workers.dev` deployment works, attach a Worker Custom Domain in the
-Cloudflare dashboard and repeat the **Public URL** setting with the custom
-domain. Do not point a separate origin or proxy directly at port 18080.
+不要让新版本探针先于面板升级，否则可能出现协议字段不兼容。
 
-## Persistence and data safety
+### 7. 绑定自定义域名（可选）
 
-Cloudflare Containers are not a persistent VM. Cloudflare may stop an inactive
-instance, and its local filesystem can disappear when the instance is replaced.
-This project compensates for that behavior as follows:
+先确认 `workers.dev` 地址稳定可用，再在 Cloudflare Dashboard 中添加 Worker
+Custom Domain。绑定完成后，回到面板把“对外访问地址”改成自定义域名，并保持
+`auto` 代理信任。不要把自定义域名直接指向 18080，也不要再建立独立源站入口。
 
-| Item | Behavior |
+## 是否能持久化运行和保存数据
+
+### 运行持久化
+
+可以长期运行，但语义不是“永远占用一台 VM”：
+
+- Durable Object 固定使用一个单例名称，保证面板只有一个逻辑实例。
+- 容器被停止后，下一次请求会拉起它；Durable Object 每 5 分钟也会尝试确保
+  容器运行。
+- 容器设置了最长 6 小时的不活跃超时，Cloudflare 可以回收闲置实例以节省资源。
+- 新实例启动会先等待 `/healthz` 就绪，再转发用户请求。
+
+因此停止和重新启动是预期行为，不代表服务丢失。真正需要关注的是下面的数据
+持久化机制。
+
+### 数据持久化
+
+| 数据 | 处理方式 |
 | --- | --- |
-| Service availability | A singleton Durable Object starts the Container on demand. A five-minute alarm also starts it after a stop. The six-hour inactivity timeout prevents an idle instance from being treated as a permanent VM. |
-| SQLite database | Every 60 seconds the hub makes a consistent `VACUUM INTO` snapshot and uploads it to the private R2 object for this Durable Object. |
-| Encryption identity | `identity.key` is uploaded together with `monitor.db`; the pair is restored atomically on a fresh instance. |
-| Restart recovery | A new instance downloads, validates, and restores the latest bundle before opening the database. Local state is never overwritten if a partial local installation already exists. |
-| Failure window | A forced termination can lose writes since the last successful upload, normally at most about 60 seconds. Graceful shutdown also attempts one final upload, but platform termination is not guaranteed to be graceful. |
-| Size limit | The compressed state bundle is limited to 90 MiB. Reduce retention before deploying if the database is close to that size. |
+| `monitor.db` | 每 60 秒使用 SQLite `VACUUM INTO` 生成一致性快照并上传 R2。 |
+| `identity.key` | 与数据库一起上传，恢复时必须成对存在。 |
+| 新实例启动 | 从私有 R2 下载 gzip 包，校验归档内容和 SQLite 完整性后再打开数据库。 |
+| 本地已有部分文件 | 不会被远程状态覆盖，避免错误恢复破坏本地状态。 |
+| 优雅退出 | 收到退出信号时会尝试额外同步一次。 |
+| 强制终止 | 可能丢失最后一次成功上传之后的写入，通常不超过约 60 秒。 |
+| 容量 | 压缩状态包最多 90 MiB，过大时需降低历史、日志和流量保留期。 |
 
-R2 is the persistence layer, not an in-process database replica. Keep a second
-copy using the application's manual backup flow and test restoring it before
-changing retention or deleting the bucket. If R2 uploads repeatedly fail, the
-hub logs the error but cannot make the ephemeral filesystem durable by itself.
+R2 是实际持久化层，不是内存数据库副本。请使用应用内的手动备份功能保留第二
+份备份，并在修改保留期或删除 bucket 前测试恢复。若 R2 连续上传失败，程序只会
+记录错误，容器临时磁盘无法替代 R2。
 
-## Updating and recovery
+## 更新、回滚和故障恢复
 
-Deploy the hub image before updating agents:
+每次更新都先更新面板，再更新探针：
 
 ```sh
 git pull --ff-only origin cf
@@ -155,34 +182,60 @@ npm run check
 npx wrangler deploy
 ```
 
-The next request or Durable Object alarm starts the new Container. R2 restores
-the latest verified state bundle. If a deployment is unhealthy, roll back to a
-previous Worker version in the Cloudflare dashboard before changing agents.
+如果新版本异常，在 Cloudflare Dashboard 回滚 Worker 版本，确认面板健康后再
+处理探针。不要先升级探针。
 
-If the R2 object is missing, the hub starts as a fresh installation and shows a
-new setup code; it does not silently invent the previous users or probe
-identities. Restore the application's manual backup rather than deleting the
-bucket. If the state bundle is too large, lower the data retention settings in
-the hub and wait for the next successful upload before redeploying.
+如果 R2 状态对象丢失，面板会作为全新安装启动并显示新的初始化码，不会凭空恢复
+旧账号和探针身份。此时应从应用手动备份恢复，而不是删除或重建 bucket。若状态
+包超过 90 MiB，先在面板降低数据保留设置，等待下一次成功同步，再重新部署。
 
-The Worker overwrites client forwarding headers and sends the public host and
-HTTPS scheme to the container; `auto` trusts only the private peer that reaches
-the container. Do not add Cloudflare's public address ranges as trusted
-proxies.
+## 安全风险分析
 
-Cloudflare Containers are not a general persistent VM. The runtime can stop an
-inactive instance and the local filesystem is ephemeral, so the R2 bridge must
-remain enabled. The current program's local data-directory migration is not
-useful in this mode; keep the default `/var/lib/system-monitor/data` path,
-`0.0.0.0:18080` listener, and reverse-proxy TLS mode. The hub rejects changes
-to those three values while the Cloudflare state bridge is enabled because the
-Worker and R2 restore path depend on them.
+### Cloudflare 部署不会暴露什么
 
-## Local checks
+- Container 不挂 Docker Socket，因此外部请求不能直接控制宿主机 Docker。
+- Worker 只把请求转发到内部 Container 端口，18080 不作为公网源站开放。
+- R2 bucket 没有公开绑定，状态对象只能由 Worker 内部状态网关访问。
+- 状态网关只接受固定的 GET/PUT 路径、校验归档成员、SQLite 完整性和 90 MiB
+  大小上限。
+- Worker 会覆盖客户端提交的 `Host`、`X-Forwarded-*` 等转发头，避免伪造 HTTPS
+  或跨域来源；`auto` 只信任到达 Container 的私有网络对端。
+- 监控程序本身不提供远程 Shell、任意命令执行、文件上传或 Docker TCP API。
+
+### 仍然存在的风险
+
+1. **面板账号被盗**：攻击者可读取监控数据、通知配置，并使用面板允许的管理
+   操作。必须使用强密码、只给必要人员账号，并在 Cloudflare 侧启用 Access、
+   MFA 或 IP 限制（如你的访问场景允许）。
+2. **应用漏洞或依赖漏洞**：Worker 仍是互联网入口。保持分支更新，关注 Cloudflare
+   日志和异常请求，不要把管理 URL 公开传播。
+3. **通知凭据泄露**：飞书、SMTP、Webhook 等凭据保存在加密数据库中，但管理员
+   账号被攻破后仍可能被读取或滥用；应使用最小权限的通知凭据并定期轮换。
+4. **探针主机风险**：探针运行在被监控 Linux 主机上，需要访问 Docker Socket 才
+   能监控/重启容器。探针本身不接受远程 Shell，但如果探针主机或其身份文件被
+   攻破，攻击者可能以该探针权限执行允许的监控操作。
+5. **Cloudflare/R2 账号风险**：Cloudflare API token 或账号被盗，攻击者可能修改
+   Worker、读取 R2 或替换镜像。部署 token 应使用最小权限、短期有效，并放在 CI
+   Secret 中，不要写入仓库。
+6. **数据回退窗口**：强制终止、R2 暂时故障或删除 bucket 可能导致最近同步后的
+   数据丢失；这不是传统服务器磁盘级持久化的等价物。
+
+### 风险结论
+
+部署到 Cloudflare 后，攻击者不能因为“知道 Worker URL”就直接获得服务器 Shell
+或 Docker 控制权；Cloudflare 的边缘网络还会隐藏源站 IP。但 Worker 仍是公开的
+管理面板，账号、应用漏洞、Cloudflare 凭据和探针主机是主要攻击面。建议至少：
+
+- 使用强管理员密码和 MFA/Cloudflare Access。
+- R2 保持私有，token 使用最小权限。
+- 面板和探针按“先面板、后探针”顺序更新。
+- 定期导出手动备份并验证恢复。
+- 监控 Cloudflare Worker 日志、登录失败和异常通知行为。
+
+## 本地检查
 
 ```sh
 npm run check
 ```
 
-Deploying requires a Cloudflare account and Docker; it is intentionally not
-run by the repository test suite.
+实际部署需要 Cloudflare 账号和 Docker，因此不会由仓库测试自动执行。

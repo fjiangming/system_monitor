@@ -29,7 +29,9 @@ production deployment, agent enrollment, or server connection was performed.
   the image and `basic` instance are selected explicitly at startup.
   `cloudflare/README.md` now includes quick-deploy and full step-by-step
   operator instructions, first-setup steps, agent enrollment order, update and
-  rollback flow, and an explicit persistence/data-loss analysis.
+  rollback flow, and an explicit persistence/data-loss analysis. It is now
+  written in Chinese and includes a detailed attack-surface/risk analysis,
+  including account, Worker, R2, credential, and probe-host risks.
 - `auth.go`, `api.go`: preserve the public host and scheme through the Worker
   forwarding headers only when the peer is already a trusted proxy, so secure
   cookies and same-origin checks continue to work on a `workers.dev` or custom
