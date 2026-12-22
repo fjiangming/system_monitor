@@ -27,6 +27,9 @@ production deployment, agent enrollment, or server connection was performed.
   uploads so the documented R2 bundle limit also applies to malformed requests.
   The Container uses Cloudflare's current `durable_object` scheduling policy;
   the image and `basic` instance are selected explicitly at startup.
+  `cloudflare/README.md` now includes quick-deploy and full step-by-step
+  operator instructions, first-setup steps, agent enrollment order, update and
+  rollback flow, and an explicit persistence/data-loss analysis.
 - `auth.go`, `api.go`: preserve the public host and scheme through the Worker
   forwarding headers only when the peer is already a trusted proxy, so secure
   cookies and same-origin checks continue to work on a `workers.dev` or custom
