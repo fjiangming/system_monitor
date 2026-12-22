@@ -25,6 +25,8 @@ production deployment, agent enrollment, or server connection was performed.
   instructions. The wrapper contains no Docker Socket or command execution
   capability. The state gateway requires an explicit bounded Content-Length on
   uploads so the documented R2 bundle limit also applies to malformed requests.
+  The Container uses Cloudflare's current `durable_object` scheduling policy;
+  the image and `basic` instance are selected explicitly at startup.
 - `auth.go`, `api.go`: preserve the public host and scheme through the Worker
   forwarding headers only when the peer is already a trusted proxy, so secure
   cookies and same-origin checks continue to work on a `workers.dev` or custom

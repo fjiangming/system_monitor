@@ -19,11 +19,11 @@ binding = "STATE_BUCKET"
 bucket_name = "system-monitor-state"
 
 [[containers]]
+name = "system-monitor-cloudflare"
 class_name = "MonitorContainer"
-image = "../Dockerfile"
-image_build_context = ".."
-instance_type = "basic"
-max_instances = 1
+scheduling_policy = "durable_object"
 
-[containers.image_vars]
-CLOUDFLARE_STATE_URL = "http://monitor-state/state"
+[containers.images.base]
+dockerfile = "../Dockerfile"
+build_context = ".."
+build_vars = { CLOUDFLARE_STATE_URL = "http://monitor-state/state" }

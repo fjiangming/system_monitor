@@ -1,9 +1,10 @@
 # Cloudflare deployment
 
-This directory deploys the existing Go hub as a Cloudflare Container behind a
-single Durable Object. Linux agents continue to run on the monitored hosts and
-connect to the Worker URL over HTTPS. The hub container never receives a Docker
-Socket and never executes host commands.
+This directory deploys the existing Go hub as a Cloudflare Container managed by
+a single Durable Object using the `durable_object` scheduling policy. Linux
+agents continue to run on the monitored hosts and connect to the Worker URL over
+HTTPS. The hub container never receives a Docker Socket and never executes host
+commands.
 
 The container image has an opt-in state bridge. On a fresh Container instance,
 the hub restores `monitor.db` and `identity.key` from the private R2 object; it

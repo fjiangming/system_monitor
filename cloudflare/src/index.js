@@ -125,7 +125,11 @@ export class MonitorContainer extends DurableObject {
         // The hub performs configured HTTP probes and notification delivery.
         // Keep the private monitor-state host intercepted while allowing those
         // explicitly configured outbound HTTPS requests to reach the Internet.
-        this.ctx.container.start({ enableInternet: true });
+        this.ctx.container.start({
+          image: this.ctx.container.images.base,
+          instance: "basic",
+          enableInternet: true,
+        });
         await this.ctx.container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
         await this.waitUntilReady();
         await this.ctx.storage.setAlarm(Date.now() + ALARM_INTERVAL_MS);
