@@ -31,7 +31,8 @@ production deployment, agent enrollment, or server connection was performed.
   operator instructions, first-setup steps, agent enrollment order, update and
   rollback flow, and an explicit persistence/data-loss analysis. It is now
   written in Chinese and includes a detailed attack-surface/risk analysis,
-  including account, Worker, R2, credential, and probe-host risks.
+  including account, Worker, R2, credential, probe-host, egress, and usage-cost
+  risks.
 - `auth.go`, `api.go`: preserve the public host and scheme through the Worker
   forwarding headers only when the peer is already a trusted proxy, so secure
   cookies and same-origin checks continue to work on a `workers.dev` or custom
