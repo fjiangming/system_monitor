@@ -38,7 +38,9 @@ production deployment, agent enrollment, or server connection was performed.
 Verification for this change: `go test ./...`, `node --check cloudflare/src/index.js`,
 `node --check web/app.js`, and `git diff --check` pass locally. Actual
 `wrangler deploy` remains an operator action requiring a Cloudflare account and
-Docker; it was not run here.
+Docker; it was not run here. Wrangler 4.176.2
+`deploy --dry-run --containers-rollout=none` parses the Worker, R2 binding, and
+Durable Object Container configuration successfully without credentials.
 
 ## 2026-11-21: Initial independent system monitor
 
