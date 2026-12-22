@@ -33,7 +33,9 @@ production deployment, agent enrollment, or server connection was performed.
   written in Chinese and includes a detailed attack-surface/risk analysis,
   including account, Worker, R2, credential, probe-host, egress, and usage-cost
   risks, including the requirement to account for probe API bypass/service
-  tokens when putting Cloudflare Access in front of the Worker.
+  tokens when putting Cloudflare Access in front of the Worker. It also explains
+  sample freshness, exact versus estimated traffic, counter gaps, retention,
+  and the limits of CPU, memory, disk, Docker, and HTTP-check readings.
 - `auth.go`, `api.go`: preserve the public host and scheme through the Worker
   forwarding headers only when the peer is already a trusted proxy, so secure
   cookies and same-origin checks continue to work on a `workers.dev` or custom
